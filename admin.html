@@ -1,4 +1,4 @@
-<!-- fix 56 -->
+<!-- fix 57 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -99,6 +99,13 @@
   }
   .module-toggle input{width:auto; margin:0;}
   .module-toggle.saving{opacity:.5;}
+  .tabs{display:flex; gap:6px; flex-wrap:wrap; margin:0 0 22px; border-bottom:1px solid var(--rule-soft); padding-bottom:0;}
+  .tab-btn{background:none; border:0; border-bottom:3px solid transparent; padding:10px 14px; font-size:14px; font-weight:600; color:var(--ink-fade); cursor:pointer; font-family:inherit; margin-bottom:-1px; border-radius:0;}
+  .tab-btn:hover{color:var(--ink-text);}
+  .tab-btn[aria-selected="true"]{color:var(--ink-text); border-bottom-color:var(--amber);}
+  .tab-count{display:inline-block; min-width:18px; padding:1px 6px; margin-left:6px; border-radius:9px; background:var(--amber); color:#fff; font-size:11.5px; line-height:16px; text-align:center;}
+  .tab-count:empty{display:none;}
+  .tab-panel[hidden]{display:none;}
   .empty{color:#a8b5ba; text-align:center; padding:24px 0; font-size:13.5px;}
 </style>
 </head>
@@ -122,6 +129,15 @@
 </div>
 
 <main id="main">
+  <div class="tabs" role="tablist" id="tabBar">
+    <button type="button" class="tab-btn" role="tab" data-tab="wachtend">Wachtend<span class="tab-count" id="cntPending"></span></button>
+    <button type="button" class="tab-btn" role="tab" data-tab="vves">VvE&rsquo;s</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="docs">Documentdienst<span class="tab-count" id="cntDocs"></span></button>
+    <button type="button" class="tab-btn" role="tab" data-tab="gebruik">Gebruik</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="instellingen">Tikkie</button>
+  </div>
+
+  <section class="tab-panel" data-panel="instellingen" hidden>
   <h2>Tikkie-instellingen</h2>
   <p class="section-sub">Wordt getoond bij een moduleaanvraag. Verloopt de vervaldatum, dan wordt de Tikkie-optie automatisch uitgegrijsd op de site.</p>
   <div class="vve-card">
@@ -132,7 +148,9 @@
     <button type="button" id="tikkieSaveBtn">Opslaan</button>
     <span id="tikkieSaveMsg" style="margin-left:10px; font-size:12.5px; color:var(--credit); display:none;">&#10003; Opgeslagen</span>
   </div>
+  </section>
 
+  <section class="tab-panel" data-panel="docs" hidden>
   <h2>Documentdienst</h2>
   <p class="section-sub">Aanvragen voor &lsquo;Statuten en reglement in simpele taal&rsquo;. Bestanden staan in Firestore en worden na de bewaartermijn opgeschoond.</p>
   <div class="vve-card" style="padding:20px 22px;">
@@ -168,17 +186,27 @@
   </details>
   <div id="docList" style="margin-top:14px;"><div class="empty">Bezig met laden...</div></div>
 
+  </section>
+
+  <section class="tab-panel" data-panel="gebruik" hidden>
   <h2>Modulegebruik</h2>
   <p class="section-sub">Per module: toegekend / gestart / afgerond, bij goedgekeurde VvE's. Geen namen, alleen totalen.</p>
   <div class="stats-card"><div id="statsList"><div class="empty">Bezig met laden...</div></div></div>
 
+  </section>
+
+  <section class="tab-panel" data-panel="wachtend" hidden>
   <h2>Wachtend op goedkeuring</h2>
   <p class="section-sub">Nieuwe registraties. Ken modules toe om ze goed te keuren — de VvE krijgt dan een bevestigingsmail.</p>
   <div id="pendingList"><div class="empty">Bezig met laden...</div></div>
 
+  </section>
+
+  <section class="tab-panel" data-panel="vves" hidden>
   <h2>Goedgekeurde VvE's</h2>
   <p class="section-sub">Zet per VvE modules aan of uit.</p>
   <div id="approvedList"></div>
+  </section>
 </main>
 
 <script type="module">
@@ -585,6 +613,30 @@
     return card;
   }
 
+
+  // Tabs: één onderdeel tegelijk zichtbaar; onthoudt de keuze via de URL (#tab).
+  (function(){
+    var btns = Array.prototype.slice.call(document.querySelectorAll('#tabBar .tab-btn'));
+    var panels = Array.prototype.slice.call(document.querySelectorAll('.tab-panel'));
+    function show(name){
+      if (!btns.some(function(b){ return b.getAttribute('data-tab') === name; })) name = 'wachtend';
+      btns.forEach(function(b){ b.setAttribute('aria-selected', b.getAttribute('data-tab') === name ? 'true' : 'false'); });
+      panels.forEach(function(p){ p.hidden = p.getAttribute('data-panel') !== name; });
+    }
+    btns.forEach(function(b){
+      b.addEventListener('click', function(){
+        var n = b.getAttribute('data-tab');
+        show(n);
+        try { history.replaceState(null, '', '#' + n); } catch (e) {}
+      });
+    });
+    show(String(location.hash || '').replace('#', ''));
+  })();
+  function setCount(id, n){
+    var el = document.getElementById(id);
+    if (el) el.textContent = n > 0 ? String(n) : '';
+  }
+
   async function renderAll(){
     var vves = await getAllVves();
     var groups = await getAllGroups();
@@ -594,6 +646,7 @@
     var pending = vves.filter(function(v){ return v.status === 'pending'; });
     var approved = vves.filter(function(v){ return v.status === 'approved'; });
 
+    setCount('cntPending', pending.length);
     pendingList.innerHTML = '';
     if (pending.length === 0) {
       pendingList.innerHTML = '<div class="empty">Geen wachtende aanvragen.</div>';
@@ -787,6 +840,19 @@
     return p;
   }
 
+  // Samenvatting van wat het VvE-account op de aanvraagpagina te zien krijgt (volgt dezelfde
+  // voorwaarden als vereenvoudigen.html en de Firestore-regels).
+  function vveView(req){
+    if (req.status === 'aangevraagd') return 'status \u201caangevraagd\u201d, nog geen downloads';
+    if (req.status === 'geweigerd') return 'status \u201cgeweigerd\u201d' + (req.rejectReason ? ' met reden' : '');
+    if (req.status === 'geaccepteerd') return 'status \u201cgeaccepteerd\u201d, nog geen downloads';
+    var parts = [];
+    if (req.previewChunks) parts.push('voorbeeld (deels geblurd)');
+    if (req.status === 'betaald' && req.paid === true && req.resultChunks) parts.push('volledig resultaat');
+    if (req.status === 'opgeleverd') parts.push('betaalblok (Tikkie)');
+    return parts.length ? 'download: ' + parts.join(', ') : 'niets om te downloaden (resultaat ontbreekt)';
+  }
+
   function renderDocCard(req){
     var card = document.createElement('div');
     card.className = 'vve-card' + (req.status === 'aangevraagd' ? ' pending' : '');
@@ -809,6 +875,7 @@
     inner.appendChild(line('Aangevraagd:', fmtTs(req.createdAt) + (req.expiresAt ? ' \u00b7 verloopt ' + fmtTs(req.expiresAt) : '')));
     inner.appendChild(line('Aanvullende wensen:', req.wens || ''));
     inner.appendChild(line('AI-verklaring:', req.aiConsent === true ? 'afgegeven' : 'ONTBREEKT'));
+    inner.appendChild(line('De VvE ziet:', vveView(req)));
 
     var actions = document.createElement('div');
     actions.style.cssText = 'display:flex; gap:10px; flex-wrap:wrap; margin-top:14px;';
@@ -884,6 +951,7 @@
     try {
       var reqs = await getAllDocRequests();
       list.textContent = '';
+      setCount('cntDocs', reqs.filter(function(r){ return r.status === 'aangevraagd' || r.status === 'geaccepteerd'; }).length);
       if (openCard && !openCard.isConnected) openCard = null;
       if (!reqs.length) {
         var e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Nog geen aanvragen.';
