@@ -1,0 +1,92 @@
+# Fix 56: Firestore-regels automatisch publiceren via de Firebase Rules API (zelfde opzet als HornetApp).
+# Draait bij een push waarin firestore.rules verandert (of handmatig via Actions →
+# "Firestore-regels publiceren" → Run workflow). Fix 339: op een fix-branch wordt alleen
+# gecontroleerd of de regels compileren; publiceren gebeurt uitsluitend vanaf main.
+# Eerst wordt gecontroleerd of de regels compileren; bij een fout wordt er niets gepubliceerd.
+# Sleutel: GitHub-secret FIREBASE_RULES_KEY (serviceaccount met alleen de rol Firebase Rules Admin).
+name: Firestore-regels publiceren
+
+on:
+  push:
+    branches: ['**']
+    paths: ['firestore.rules']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-rules
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Staging deelt het Firebase-project met productie: alleen de productie-repo mag publiceren.
+    if: github.repository == 'bruindav/vve-e-learning'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Code ophalen
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Hulpbibliotheken installeren
+        run: pip install --quiet google-auth==2.35.0 requests==2.32.3
+
+      - name: Controleren en publiceren
+        env:
+          RULES_KEY: ${{ secrets.FIREBASE_RULES_KEY }}
+          EXPECTED_PROJECT: vve-elearning
+          PUBLISH: ${{ github.ref == 'refs/heads/main' && 'ja' || 'nee' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+
+          def err(r):
+              try: return r.json().get('error', {}).get('message', '')[:300]
+              except Exception: return ''
+
+          raw = os.environ.get('RULES_KEY', '')
+          if not raw:
+              sys.exit('Secret FIREBASE_RULES_KEY ontbreekt.')
+          creds = service_account.Credentials.from_service_account_info(
+              json.loads(raw), scopes=['https://www.googleapis.com/auth/cloud-platform'])
+          project = creds.project_id
+          if project != os.environ['EXPECTED_PROJECT']:
+              sys.exit('Sleutel hoort bij een ander project dan verwacht.')
+          s = AuthorizedSession(creds)
+          api = f'https://firebaserules.googleapis.com/v1/projects/{project}'
+          src = {'files': [{'name': 'firestore.rules', 'content': open('firestore.rules', encoding='utf-8').read()}]}
+
+          # 1. Compileren (zonder te publiceren)
+          r = s.post(f'{api}:test', json={'source': src}, timeout=60)
+          if r.status_code != 200:
+              sys.exit(f'Controle mislukt (HTTP {r.status_code}): {err(r)}')
+          issues = r.json().get('issues', [])
+          for i in issues:
+              pos = i.get('sourcePosition', {})
+              print(f"{i.get('severity')}: regel {pos.get('line')}: {i.get('description')}")
+          if any(i.get('severity') == 'ERROR' for i in issues):
+              sys.exit('Fout in de regels: niets gepubliceerd.')
+
+          if os.environ.get('PUBLISH') != 'ja':
+              print('Regels compileren zonder fouten. Niet gepubliceerd (geen main).')
+              sys.exit(0)
+
+          # 2. Nieuwe ruleset aanmaken
+          r = s.post(f'{api}/rulesets', json={'source': src}, timeout=60)
+          if r.status_code != 200:
+              sys.exit(f'Ruleset aanmaken mislukt (HTTP {r.status_code}): {err(r)}')
+          ruleset = r.json()['name']
+
+          # 3. Firestore naar de nieuwe ruleset laten wijzen
+          rel = f'projects/{project}/releases/cloud.firestore'
+          r = s.patch(f'https://firebaserules.googleapis.com/v1/{rel}',
+                      json={'release': {'name': rel, 'rulesetName': ruleset}}, timeout=60)
+          if r.status_code != 200:
+              sys.exit(f'Publiceren mislukt (HTTP {r.status_code}): {err(r)}')
+          print(f'Gepubliceerd: {ruleset}')
+          PY
