@@ -1,4 +1,4 @@
-// fix 50
+// fix 61
 // VUL HIERONDER JE EIGEN FIREBASE-CONFIGURATIE IN
 // (Firebase Console > Projectinstellingen > Jouw apps > Web app > SDK setup and configuration)
 export const firebaseConfig = {
@@ -27,7 +27,8 @@ export const PAYMENT_TNV = "D.R. de Bruin";
 export const PAYMENT_PRICE = "\u20ac15";
 // Documentdienst "Statuten en reglement in simpele taal".
 export const DOC_SERVICE_PRICE = "\u20ac65";
-export const DOC_MAX_BYTES = 5 * 1024 * 1024; // 5 MB, ook afgedwongen in firestore.rules
+export const DOC_MAX_BYTES = 20 * 1024 * 1024; // 20 MB per document (de regels laten 40 stukken per bestand toe)
+export const DOC_MAX_TOTAL_BYTES = 30 * 1024 * 1024; // 30 MB per aanvraag, ook afgedwongen in firestore.rules
 // De Tikkie-link + vervaldatum staan niet hier, maar in Firestore (config/tikkie),
 // bewerkbaar via admin.html — zo hoeft de site niet opnieuw gepubliceerd te worden
 // als de Tikkie wordt vernieuwd.

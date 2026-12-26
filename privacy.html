@@ -1,4 +1,4 @@
-<!-- fix 60 -->
+<!-- fix 61 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -63,7 +63,7 @@
       <li><strong>Wachtwoord</strong> &mdash; versleuteld opgeslagen door Google Firebase Authentication; wij kunnen dit zelf niet inzien</li>
       <li><strong>Status van je aanvraag</strong> &mdash; of jullie registratie is goedgekeurd, en tot welke modules jullie toegang hebben</li>
       <li><strong>Voortgang binnen modules</strong> &mdash; of je een module hebt gestart en afgerond, bewaard in je account. De beheerder gebruikt dit alleen als totaal per module (zonder namen), maar technisch is het gekoppeld aan je account. Welke onderdelen je binnen een module hebt aangevinkt, blijft lokaal in je eigen browser (localStorage)</li>
-      <li><strong>Documentdienst (alleen als je die gebruikt)</strong> &mdash; het document dat je uploadt (PDF of Word, max. 5 MB), je toelichting op het gewenste resultaat, de naam van je VvE, je e-mailadres, en het voorbeeld en het eindresultaat dat wij voor je maken. Zulke documenten kunnen persoonsgegevens van derden bevatten (bijvoorbeeld namen of adressen van eigenaren). Verwijder die waar mogelijk voordat je het document uploadt</li>
+      <li><strong>Documentdienst (alleen als je die gebruikt)</strong> &mdash; het document dat je uploadt (PDF of Word, max. 20 MB per bestand), je toelichting op het gewenste resultaat, de naam van je VvE, je e-mailadres, en het voorbeeld en het eindresultaat dat wij voor je maken. Zulke documenten kunnen persoonsgegevens van derden bevatten (bijvoorbeeld namen of adressen van eigenaren). Verwijder die waar mogelijk voordat je het document uploadt</li>
     </ul>
     <p>We verzamelen geen locatiegegevens, foto's, of gegevens van derden buiten wat hierboven staat.</p>
 
@@ -155,7 +155,7 @@
 </div>
 
 <script type="module">
-  import { watchAuth } from './assets/vve-auth.js?v60';
+  import { watchAuth } from './assets/vve-auth.js?v61';
   watchAuth(function(user){
     if (user) {
       document.querySelectorAll('.addr-hidden').forEach(function(el){

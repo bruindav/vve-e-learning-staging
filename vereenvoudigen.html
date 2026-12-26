@@ -1,4 +1,4 @@
-<!-- fix 60 -->
+<!-- fix 61 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -120,9 +120,10 @@
         <input type="text" id="soortAnders" maxlength="100" style="width:100%; padding:10px 12px; border:1px solid var(--rule-soft); border-radius:3px; font-size:14px; background:#fff; margin-bottom:12px; font-family:inherit;">
       </div>
 
-      <label for="docFile">Document(en) (PDF of Word, tot 5 bestanden van maximaal 5 MB)</label>
+      <label for="docFile">Document(en) (PDF of Word, tot 5 bestanden, elk maximaal 20 MB en samen maximaal 30 MB)</label>
       <input type="file" id="docFile" accept=".pdf,.doc,.docx,application/pdf" multiple>
-      <p class="hint">Bijvoorbeeld de statuten, de splitsingsakte of het huishoudelijk reglement. Verwijder waar mogelijk persoonsgegevens van individuele eigenaren (zoals namen en adressen) die voor de samenvatting niet nodig zijn.</p>
+      <p class="hint">Bijvoorbeeld de statuten, de splitsingsakte of het huishoudelijk reglement. Verwijder waar mogelijk persoonsgegevens van individuele eigenaren (zoals namen en adressen) die voor de samenvatting niet nodig zijn. Is een bestand te groot? Een gescande PDF wordt meestal veel kleiner met een compressietool of door opnieuw te scannen met een lagere kwaliteit (tekst blijft dan goed leesbaar).</p>
+      <div id="uploadProgressSlot"></div>
 
       <label for="docWens">Toelichting (optioneel)</label>
       <textarea id="docWens" maxlength="1000" placeholder="Bijvoorbeeld: maximaal 2 pagina&#39;s, met een overzicht van rechten en plichten van eigenaren, of extra aandacht voor verbouwingen en huisdieren."></textarea>
@@ -152,8 +153,8 @@
 <script type="module">
   import {
     watchAuth, getVveDocForCurrentUser, createDocRequest, listMyDocRequests,
-    getDocServiceConfig, DOC_KINDS, kindPriceLabel, DOC_MAX_SOURCE_FILES, logout
-  } from './assets/vve-auth.js?v60';
+    getDocServiceConfig, DOC_KINDS, kindPriceLabel, DOC_MAX_SOURCE_FILES, attachProgress, logout
+  } from './assets/vve-auth.js?v61';
 
   const $ = (id) => document.getElementById(id);
   const gate = $('gate'), app = $('app');
@@ -194,6 +195,7 @@
     return ts.toDate().toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' });
   }
 
+  const progressCb = attachProgress($('uploadProgressSlot'));
   $('docWens').addEventListener('input', function(){ $('wensCount').textContent = this.value.length; });
 
   $('reqForm').addEventListener('submit', async function(e){
@@ -201,17 +203,20 @@
     const msg = $('formMsg');
     msg.className = 'msg'; msg.textContent = '';
     const btn = $('submitBtn');
+    const prog = progressCb;
     const files = Array.prototype.slice.call($('docFile').files);
     try {
       if (files.length > DOC_MAX_SOURCE_FILES) throw new Error('Maximaal ' + DOC_MAX_SOURCE_FILES + ' documenten per aanvraag.');
       if (!$('aiConsent').checked) throw new Error('Vink aan dat je akkoord gaat met de verwerking door AI.');
       btn.disabled = true; btn.textContent = 'Bezig met versturen...';
-      await createDocRequest(files, $('docWens').value, $('aiConsent').checked, $('docSoort').value, $('soortAnders').value);
+      await createDocRequest(files, $('docWens').value, $('aiConsent').checked, $('docSoort').value, $('soortAnders').value, prog);
+      prog.done();
       msg.className = 'msg ok';
       msg.textContent = '\u2713 Aanvraag verstuurd \u2014 je krijgt een bevestiging per mail. Je wordt doorgestuurd naar je aanvragen...';
       $('reqForm').reset(); $('wensCount').textContent = '0'; $('soortAndersWrap').style.display = 'none'; $('soortPrice').textContent = '';
       setTimeout(function(){ window.location.href = 'index.html#diensten'; }, 1800);
     } catch (err) {
+      prog.done();
       msg.className = 'msg error';
       msg.textContent = (err && err.message) ? err.message : 'Versturen mislukt. Probeer het later opnieuw.';
     } finally {
