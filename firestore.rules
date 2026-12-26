@@ -1,4 +1,4 @@
-// fix 50
+// fix 56
 // Plak deze regels in: Firebase Console > Firestore Database > Rules > tekst vervangen > Publiceren
 
 rules_version = '2';
@@ -91,7 +91,8 @@ service cloud.firestore {
 
       // Alleen een goedgekeurde VvE-account maakt een aanvraag voor zichzelf aan, met vaste
       // beginwaarden en limieten op lengte en grootte (max 5 MB = max 10 chunks).
-      allow create: if isSignedIn() && validNewRequest(request.resource.data);
+      // De beheerder mag ook zelf een aanvraag aanmaken voor een account (bijvoorbeeld als de VvE per mail aanvraagt).
+      allow create: if isAdmin() || (isSignedIn() && validNewRequest(request.resource.data));
 
       // Statuswijzigingen, uploads van preview/resultaat en 'paid' doet alleen de beheerder.
       allow update, delete: if isAdmin();

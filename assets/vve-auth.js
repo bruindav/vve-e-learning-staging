@@ -1,4 +1,4 @@
-// fix 55
+// fix 56
 // Gedeelde Firebase Authentication + Firestore helpers.
 // Patroon: registratie met e-mail/wachtwoord -> pending-status -> admin keurt goed en
 // wijst modules toe -> bevestigingsmail bij registratie én bij goedkeuring (via EmailJS).
@@ -40,7 +40,7 @@ import {
   DOC_MAX_BYTES,
   PAYMENT_IBAN,
   PAYMENT_TNV,
-} from "./firebase-config.js?v55";
+} from "./firebase-config.js?v56";
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -501,29 +501,79 @@ async function _replaceChunks(requestId, kind, file) {
   return chunks.length;
 }
 
-/** Beheerder levert op: deels geblurde preview + volledig resultaat. Mail naar de VvE. */
-export async function deliverDocRequest(req, previewFile, resultFile) {
-  validateDocFile(previewFile, true);
+/**
+ * Beheerder levert op. Standaard: deels geblurde preview + volledig resultaat, de VvE betaalt daarna.
+ * Met alreadyPaid=true (betaling al afgehandeld, bv. buiten de app): alleen het volledige resultaat is
+ * verplicht, de preview is optioneel, en het volledige document is direct te downloaden.
+ * De uitkomst van de mail wordt teruggegeven (true/false), zodat het beheerscherm kan waarschuwen.
+ */
+export async function deliverDocRequest(req, previewFile, resultFile, alreadyPaid) {
+  if (!alreadyPaid || previewFile) validateDocFile(previewFile, true);
   validateDocFile(resultFile, false);
   const cfg = await getDocServiceConfig();
-  let previewChunks, resultChunks;
-  try { previewChunks = await _replaceChunks(req.id, "preview", previewFile); }
-  catch (e) { throw new Error("Preview uploaden mislukt: " + (e && e.message ? e.message : e)); }
+  let previewChunks = 0, resultChunks;
+  if (previewFile) {
+    try { previewChunks = await _replaceChunks(req.id, "preview", previewFile); }
+    catch (e) { throw new Error("Preview uploaden mislukt: " + (e && e.message ? e.message : e)); }
+  }
   try { resultChunks = await _replaceChunks(req.id, "result", resultFile); }
   catch (e) { throw new Error("Volledig resultaat uploaden mislukt: " + (e && e.message ? e.message : e)); }
-  const now = Date.now();
-  await updateDoc(doc(db, "docRequests", req.id), {
-    status: "opgeleverd",
-    previewChunks: previewChunks,
-    previewName: _safeFileName(previewFile.name),
+  const expiresAt = Timestamp.fromMillis(Date.now() + cfg.retentionDays * 86400000);
+  const data = {
+    status: alreadyPaid ? "betaald" : "opgeleverd",
     resultChunks: resultChunks,
     resultName: _safeFileName(resultFile.name),
     deliveredAt: serverTimestamp(),
-    expiresAt: Timestamp.fromMillis(now + cfg.retentionDays * 86400000),
-  });
-  // Mailfouten laten de oplevering niet mislukken (de VvE ziet de status ook op de pagina);
-  // de uitkomst geven we terug zodat het beheerscherm kan waarschuwen.
+    expiresAt: expiresAt,
+  };
+  if (previewFile) {
+    data.previewChunks = previewChunks;
+    data.previewName = _safeFileName(previewFile.name);
+  }
+  if (alreadyPaid) {
+    data.paid = true;
+    data.paidAt = serverTimestamp();
+  }
+  await updateDoc(doc(db, "docRequests", req.id), data);
+  // Mailfouten laten de oplevering niet mislukken (de VvE ziet de status ook op de pagina).
+  if (alreadyPaid) return await sendDocPaidEmail(req.requesterEmail, req.vveNaam, req.fileName, cfg.retentionDays);
   return await sendDocDeliveredEmail(req.requesterEmail, req.vveNaam, req.fileName);
+}
+
+/**
+ * Beheerder registreert zelf een aanvraag voor een goedgekeurd VvE-account, bijvoorbeeld wanneer de VvE de
+ * dienst per mail heeft aangevraagd. Het bronbestand (wat de VvE heeft gemaild) is optioneel.
+ * De aanvraag staat direct op 'geaccepteerd'; daarna lever je op zoals gewoonlijk.
+ */
+export async function createManualDocRequest(account, groupNaam, wens, sourceFile, aiConsentByMail) {
+  if (!account || account.status !== "approved" || !account.groupId) throw new Error("Kies een goedgekeurd VvE-account.");
+  if (aiConsentByMail !== true) throw new Error("Bevestig dat de VvE akkoord is met verwerking door AI.");
+  if (sourceFile) validateDocFile(sourceFile, false);
+  const wensClean = String(wens || "").trim().slice(0, 1000) || "Aangevraagd per e-mail: een simpele, leesbare versie in begrijpelijke taal.";
+  const chunks = sourceFile ? await _fileToChunks(sourceFile) : [];
+  const reqRef = doc(collection(db, "docRequests"));
+  const batch = writeBatch(db);
+  batch.set(reqRef, {
+    requesterUid: account.id,
+    requesterEmail: account.email,
+    vveNaam: String(groupNaam || account.naam || "").slice(0, 120),
+    groupId: account.groupId,
+    wens: wensClean,
+    fileName: sourceFile ? _safeFileName(sourceFile.name) : "Per e-mail aangeleverd",
+    fileSize: sourceFile ? sourceFile.size : 0,
+    chunkCount: chunks.length,
+    aiConsent: true,
+    aiConsentVia: "email",
+    manual: true,
+    status: "geaccepteerd",
+    paid: false,
+    createdAt: serverTimestamp(),
+  });
+  chunks.forEach((data, i) => {
+    batch.set(doc(db, "docRequests", reqRef.id, "chunks", "source-" + i), { kind: "source", i: i, data: data });
+  });
+  await batch.commit();
+  return reqRef.id;
 }
 
 export async function markDocRequestPaid(req) {

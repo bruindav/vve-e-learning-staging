@@ -1,4 +1,4 @@
-<!-- fix 55 -->
+<!-- fix 56 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -148,6 +148,24 @@
       <span id="docCfgMsg" style="font-size:12.5px; color:var(--credit); display:none;"></span>
     </div>
   </div>
+  <details class="vve-card" id="manualDocBox" style="padding:16px 22px; margin-top:14px;">
+    <summary style="cursor:pointer; font-weight:600; font-size:14px;">+ Aanvraag handmatig registreren (bijvoorbeeld per e-mail ontvangen)</summary>
+    <div style="margin-top:14px;">
+      <p style="font-size:12.5px; color:var(--ink-fade); line-height:1.55; margin:0 0 12px;">De VvE kan het resultaat alleen downloaden via een <strong>goedgekeurd account</strong>. Heeft de VvE nog geen account, laat ze dan eerst registreren en keur het goed.</p>
+      <label for="manualAccount" style="display:block; font-size:12.5px; font-weight:600; margin-bottom:6px;">Account van de VvE</label>
+      <select id="manualAccount" style="width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid var(--rule-soft); border-radius:3px; font-size:14px; margin-bottom:14px; background:#fff;"></select>
+      <label for="manualWens" style="display:block; font-size:12.5px; font-weight:600; margin-bottom:6px;">Aanvullende wensen (optioneel)</label>
+      <textarea id="manualWens" maxlength="1000" style="width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid var(--rule-soft); border-radius:3px; font-size:14px; min-height:70px; margin-bottom:14px; font-family:inherit;"></textarea>
+      <label for="manualSource" style="display:block; font-size:12.5px; font-weight:600; margin-bottom:6px;">Origineel document van de VvE (optioneel, PDF/Word, max 5 MB)</label>
+      <input type="file" id="manualSource" accept=".pdf,.doc,.docx" style="display:block; margin-bottom:14px;">
+      <label style="display:flex; gap:10px; align-items:flex-start; font-size:13px; line-height:1.5; margin-bottom:14px;">
+        <input type="checkbox" id="manualAi" style="margin-top:3px; flex:none;">
+        <span>De VvE heeft per e-mail bevestigd dat het document met behulp van AI wordt verwerkt (verplicht).</span>
+      </label>
+      <button type="button" id="manualDocBtn">Aanvraag aanmaken</button>
+      <span id="manualDocMsg" style="font-size:12.5px; margin-left:10px; display:none;"></span>
+    </div>
+  </details>
   <div id="docList" style="margin-top:14px;"><div class="empty">Bezig met laden...</div></div>
 
   <h2>Modulegebruik</h2>
@@ -168,11 +186,11 @@
     auth, watchAuth, adminSignInWithGoogle, getAllVves, getAllGroups, suggestGroupCode,
     approveVveNewGroup, approveVveLinkGroup, confirmGroupModuleAccess, unlinkVveFromGroup,
     deleteVve, getTikkieConfig, setTikkieConfig, logout,
-    getAllDocRequests, decideDocRequest, deliverDocRequest, markDocRequestPaid, deleteDocRequest,
+    getAllDocRequests, decideDocRequest, deliverDocRequest, createManualDocRequest, markDocRequestPaid, deleteDocRequest,
     sweepExpiredDocRequests, downloadDocFile, getDocServiceConfig, setDocServiceConfig, safeTikkieUrl,
     DOC_STATUS_LABELS
-  } from './assets/vve-auth.js?v55';
-  import { ADMIN_EMAIL, ALL_MODULES } from './assets/firebase-config.js?v55';
+  } from './assets/vve-auth.js?v56';
+  import { ADMIN_EMAIL, ALL_MODULES } from './assets/firebase-config.js?v56';
 
   // Beveiliging: alle door gebruikers ingevoerde tekst (naam, e-mail) wordt ge\u00ebscaped
   // voordat die in innerHTML terechtkomt (voorkomt stored XSS).
@@ -795,9 +813,11 @@
     var actions = document.createElement('div');
     actions.style.cssText = 'display:flex; gap:10px; flex-wrap:wrap; margin-top:14px;';
 
-    actions.appendChild(mkBtn('Download origineel', 'delete-btn', function(){
-      return downloadDocFile(req.id, 'source', req.chunkCount, req.fileName);
-    }));
+    if (req.chunkCount > 0) {
+      actions.appendChild(mkBtn('Download origineel', 'delete-btn', function(){
+        return downloadDocFile(req.id, 'source', req.chunkCount, req.fileName);
+      }));
+    }
 
     if (req.status === 'aangevraagd') {
       actions.appendChild(mkBtn('Accepteren', '', async function(){
@@ -812,7 +832,7 @@
       }));
     }
 
-    if (req.status === 'geaccepteerd' || req.status === 'opgeleverd') {
+    if (req.status === 'geaccepteerd' || req.status === 'opgeleverd' || req.status === 'betaald') {
       var up = document.createElement('div');
       up.style.cssText = 'flex-basis:100%; margin-top:6px; padding-top:12px; border-top:1px dashed var(--rule-soft);';
       var l1 = document.createElement('label'); l1.textContent = 'Deels geblurde preview (PDF, Word of afbeelding, max 5 MB)';
@@ -823,11 +843,21 @@
       l2.style.cssText = 'display:block; font-size:12.5px; font-weight:600; margin-bottom:4px;';
       var f2 = document.createElement('input'); f2.type = 'file'; f2.accept = '.pdf,.doc,.docx';
       f2.style.cssText = 'display:block; margin-bottom:10px;';
-      up.appendChild(l1); up.appendChild(f1); up.appendChild(l2); up.appendChild(f2);
-      up.appendChild(mkBtn(req.status === 'opgeleverd' ? 'Opnieuw opleveren (mail naar VvE)' : 'Opleveren (mail naar VvE)', '', async function(){
-        if (!f1.files[0] || !f2.files[0]) throw new Error('Kies zowel de preview als het volledige resultaat.');
-        var okD = await deliverDocRequest(req, f1.files[0], f2.files[0]); await renderDocs();
-        if (!okD) alert('Opgeleverd, maar de mail naar de VvE kon niet worden verstuurd. Laat de VvE weten dat het voorbeeld klaarstaat (zie de browserconsole voor de reden).');
+      var paidWrap = document.createElement('label');
+      paidWrap.style.cssText = 'display:flex; gap:8px; align-items:flex-start; font-size:13px; line-height:1.5; margin-bottom:10px;';
+      var paidCb = document.createElement('input'); paidCb.type = 'checkbox'; paidCb.style.cssText = 'margin-top:3px; flex:none;';
+      paidCb.checked = req.status === 'betaald';
+      var paidTx = document.createElement('span');
+      paidTx.textContent = 'Betaling is al afgehandeld: volledig document direct beschikbaar (preview is dan optioneel)';
+      paidWrap.appendChild(paidCb); paidWrap.appendChild(paidTx);
+      up.appendChild(l1); up.appendChild(f1); up.appendChild(l2); up.appendChild(f2); up.appendChild(paidWrap);
+      var deliverLabel = req.status === 'geaccepteerd' ? 'Opleveren (mail naar VvE)' : 'Opnieuw opleveren (mail naar VvE)';
+      up.appendChild(mkBtn(deliverLabel, '', async function(){
+        var already = paidCb.checked;
+        if (!f2.files[0]) throw new Error('Kies het volledige resultaat.');
+        if (!already && !f1.files[0]) throw new Error('Kies ook een preview, of vink aan dat de betaling al is afgehandeld.');
+        var okD = await deliverDocRequest(req, f1.files[0] || null, f2.files[0], already); await renderDocs();
+        if (!okD) alert('Opgeleverd, maar de mail naar de VvE kon niet worden verstuurd. Laat de VvE weten dat het klaarstaat (zie de browserconsole voor de reden).');
       }));
       actions.appendChild(up);
     }
@@ -896,6 +926,46 @@
         await renderDocs();
       } catch (err) { alert('Opschonen mislukt: ' + (err && err.message ? err.message : err)); }
     };
+    // Handmatig een aanvraag registreren
+    var sel = document.getElementById('manualAccount');
+    async function fillAccounts(){
+      var vves = await getAllVves();
+      var groups = await getAllGroups();
+      var gname = {}; groups.forEach(function(g){ gname[g.id] = g.naam; });
+      sel.textContent = '';
+      var ph = document.createElement('option'); ph.value = ''; ph.textContent = '\u2014 kies een account \u2014'; sel.appendChild(ph);
+      vves.filter(function(v){ return v.status === 'approved' && v.groupId; }).forEach(function(v){
+        var o = document.createElement('option');
+        o.value = v.id;
+        o.textContent = (gname[v.groupId] || v.naam || '(naam onbekend)') + ' \u2014 ' + (v.email || '');
+        o.dataset.group = gname[v.groupId] || v.naam || '';
+        sel.appendChild(o);
+      });
+      return vves;
+    }
+    var accounts = [];
+    try { accounts = await fillAccounts(); } catch (e) { console.warn('[admin] accounts laden mislukt'); }
+    var mmsg = document.getElementById('manualDocMsg');
+    function mflash(t, ok){ mmsg.textContent = t; mmsg.style.color = ok ? 'var(--credit)' : 'var(--debit)'; mmsg.style.display = 'inline'; setTimeout(function(){ mmsg.style.display = 'none'; }, 6000); }
+    document.getElementById('manualDocBtn').onclick = async function(){
+      var btn = this;
+      var acc = accounts.find(function(v){ return v.id === sel.value; });
+      if (!acc) { mflash('Kies eerst een account.', false); return; }
+      if (!document.getElementById('manualAi').checked) { mflash('Vink aan dat de VvE akkoord is met AI-verwerking.', false); return; }
+      btn.disabled = true;
+      try {
+        var gn = sel.options[sel.selectedIndex].dataset.group || '';
+        await createManualDocRequest(acc, gn, document.getElementById('manualWens').value, document.getElementById('manualSource').files[0] || null, true);
+        document.getElementById('manualWens').value = '';
+        document.getElementById('manualSource').value = '';
+        document.getElementById('manualAi').checked = false;
+        sel.value = '';
+        mflash('\u2713 Aanvraag aangemaakt; staat hieronder klaar om op te leveren.', true);
+        await renderDocs();
+      } catch (err) { mflash((err && err.message) ? err.message : 'Aanmaken mislukt.', false); }
+      finally { btn.disabled = false; }
+    };
+
     await renderDocs();
   }
 
