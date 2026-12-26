@@ -948,7 +948,7 @@
 
       // 2. Definitieve versie (of een verbeterde versie): telkens een nieuwe versie
       var nv = getVersions(req);
-      var b2 = mkBlock(nv.length ? '2. Verbeterde versie uploaden (wordt versie ' + (nv[nv.length - 1].n + 1) + '; eerdere versies blijven beschikbaar)' : '2. Definitieve versie uploaden');
+      var b2 = mkBlock(nv.length ? (isPaid ? '2. Verbeterde versie uploaden' : '2. Nieuwe definitieve versie uploaden') + ' (wordt versie ' + (nv[nv.length - 1].n + 1) + '; eerdere versies blijven beschikbaar)' : '2. Definitieve versie uploaden');
       var ff = mkFiles('.pdf,.doc,.docx');
       b2.appendChild(mkLabel('Definitieve bestanden: 1 of meer (PDF/Word, max 5 MB per bestand, max 10)'));
       b2.appendChild(ff);
@@ -964,7 +964,7 @@
         paidWrap.appendChild(paidCb); paidWrap.appendChild(paidTx);
         b2.appendChild(paidWrap);
       }
-      b2.appendChild(mkBtn(nv.length ? 'Verbeterde versie uploaden (mail naar VvE)' : 'Definitieve versie uploaden', '', async function(){
+      b2.appendChild(mkBtn(nv.length ? (isPaid ? 'Verbeterde versie uploaden (mail naar VvE)' : 'Nieuwe versie uploaden') : 'Definitieve versie uploaden', '', async function(){
         var okF = await deliverFinal(req, Array.prototype.slice.call(ff.files), { alreadyPaid: paidCb ? paidCb.checked : false, priceEur: fp ? fp.value : undefined }); await renderDocs();
         if (!okF) alert('Geupload, maar de mail naar de VvE kon niet worden verstuurd. Laat de VvE weten dat het klaarstaat (zie de browserconsole).');
       }));
@@ -985,8 +985,15 @@
     }));
     inner.appendChild(actions);
     makeCollapsible(card, head, body);
+    // Onthoud welke aanvraag openstaat, zodat de kaart na een actie (opleveren, betaald) niet dichtklapt.
+    head.addEventListener('click', function(){
+      if (card.classList.contains('open')) openDocId = req.id;
+      else if (openDocId === req.id) openDocId = null;
+    });
     return card;
   }
+
+  var openDocId = null;
 
   async function renderDocs(){
     var list = document.getElementById('docList');
@@ -999,7 +1006,11 @@
         var e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Nog geen aanvragen.';
         list.appendChild(e); return;
       }
-      reqs.forEach(function(r){ list.appendChild(renderDocCard(r)); });
+      reqs.forEach(function(r){
+        var c = renderDocCard(r);
+        list.appendChild(c);
+        if (r.id === openDocId) c.querySelector('.vve-head').click();
+      });
     } catch (err) {
       list.textContent = '';
       var e2 = document.createElement('div'); e2.className = 'empty';
