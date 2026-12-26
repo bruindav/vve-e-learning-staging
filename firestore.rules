@@ -1,4 +1,4 @@
-// fix 56 (regels worden automatisch gepubliceerd bij merge naar main)
+// fix 60 (regels eerst: soort, meerdere brondocumenten) (regels worden automatisch gepubliceerd bij merge naar main)
 // Plak deze regels in: Firebase Console > Firestore Database > Rules (alleen nodig als de GitHub-workflow niet draait)
 
 rules_version = '2';
@@ -15,7 +15,8 @@ service cloud.firestore {
     function validNewRequest(d) {
       let v = get(/databases/$(database)/documents/vves/$(request.auth.uid)).data;
       return d.keys().hasOnly(['requesterUid','requesterEmail','vveNaam','groupId','wens','fileName',
-                               'fileSize','chunkCount','aiConsent','status','paid','createdAt'])
+                               'fileSize','chunkCount','aiConsent','status','paid','createdAt',
+                               'soort','soortOmschrijving','sourceFiles'])
           && d.requesterUid == request.auth.uid
           && d.requesterEmail == request.auth.token.email
           && v.status == 'approved'
@@ -24,21 +25,29 @@ service cloud.firestore {
           && d.wens is string && d.wens.size() > 0 && d.wens.size() <= 1000
           && d.fileName is string && d.fileName.size() > 0 && d.fileName.size() <= 120
           && (d.fileName.matches('.*[.](pdf|PDF|doc|DOC|docx|DOCX)$'))
-          && d.fileSize is int && d.fileSize > 0 && d.fileSize <= 5242880
-          && d.chunkCount is int && d.chunkCount >= 1 && d.chunkCount <= 10
+          && d.fileSize is int && d.fileSize > 0 && d.fileSize <= 26214400
+          && d.chunkCount is int && d.chunkCount >= 1 && d.chunkCount <= 50
+          && (!('soort' in d) || d.soort in ['statuten','reglement','polis','anders'])
+          && (!('soort' in d) || d.soort != 'anders'
+              || (d.soortOmschrijving is string && d.soortOmschrijving.size() > 0 && d.soortOmschrijving.size() <= 100))
+          && (!('soortOmschrijving' in d) || (d.soortOmschrijving is string && d.soortOmschrijving.size() <= 100))
+          && (!('sourceFiles' in d) || (d.sourceFiles is list && d.sourceFiles.size() >= 1 && d.sourceFiles.size() <= 5))
           && d.aiConsent == true
           && d.status == 'aangevraagd'
           && d.paid == false
           && d.createdAt == request.time;
     }
 
-    function validNewSourceChunk(requestId, d) {
+    // Bronbestanden: maximaal 5 bestanden van elk maximaal 10 stukken. De chunk-id's zijn beperkt tot
+    // source-0..9 en source1-0..source4-9, zodat een VvE geen onbeperkt aantal stukken kan schrijven.
+    function validNewSourceChunk(requestId, chunkId, d) {
       let p = getAfter(/databases/$(database)/documents/docRequests/$(requestId)).data;
       return p.requesterUid == request.auth.uid
           && p.status == 'aangevraagd'
           && d.keys().hasOnly(['kind','i','data'])
           && d.kind == 'source'
-          && d.i is int && d.i >= 0 && d.i < p.chunkCount
+          && chunkId.matches('source[1-4]?-[0-9]')
+          && d.i is int && d.i >= 0 && d.i < 10
           && d.data is string && d.data.size() <= 720000;
     }
 
@@ -104,7 +113,7 @@ service cloud.firestore {
         allow list: if isAdmin();
 
         // De indiener schrijft de bron-chunks in dezelfde batch als de aanvraag zelf (getAfter).
-        allow create: if isAdmin() || validNewSourceChunk(requestId, request.resource.data);
+        allow create: if isAdmin() || validNewSourceChunk(requestId, chunkId, request.resource.data);
         allow update, delete: if isAdmin();
       }
     }
