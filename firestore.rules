@@ -1,4 +1,4 @@
-// fix 56
+// fix 56 (regels worden automatisch gepubliceerd bij merge naar main)
 // Plak deze regels in: Firebase Console > Firestore Database > Rules > tekst vervangen > Publiceren
 
 rules_version = '2';
