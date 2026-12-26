@@ -1,4 +1,4 @@
-<!-- fix 59 -->
+<!-- fix 61 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -793,9 +793,9 @@
   <section class="main-panel" data-panel="diensten" hidden>
   <div class="route-label">Extra dienst · los aan te vragen</div>
   <div class="dienst-card">
-    <h3>Statuten en reglement in simpele taal</h3>
-    <p>Wij zetten de statuten, splitsingsakte of het huishoudelijk reglement van jullie VvE om in een <strong>simpele, leesbare versie in begrijpelijke taal</strong>. Upload het document en geef eventueel aanvullende wensen mee, zoals een korte samenvatting of extra aandacht voor een bepaald onderwerp. Je ontvangt eerst een deels geblurd voorbeeld; bevalt het, dan krijg je het volledige document. Het document wordt met behulp van AI verwerkt.</p>
-    <div class="dienst-meta"><span>&euro;65 per document</span><span>Alleen voor ingelogde VvE&rsquo;s</span></div>
+    <h3>Documenten in simpele taal</h3>
+    <p>Wij zetten de statuten, het huishoudelijk reglement, de verzekeringspolis of een ander document van jullie VvE om in een <strong>simpele, leesbare versie in begrijpelijke taal</strong>. Kies wat je wilt laten vereenvoudigen, upload je document(en) en geef eventueel een toelichting mee. Je ontvangt eerst een deels geblurd voorbeeld met de definitieve prijs; bevalt het, dan krijg je de volledige documenten. De documenten worden met behulp van AI verwerkt.</p>
+    <div class="dienst-meta"><span>Indicatief vanaf &euro;65 per document</span><span>Alleen voor ingelogde VvE&rsquo;s</span></div>
     <a class="dienst-go" id="dienstGo" href="vereenvoudigen.html?nieuw=1">Nieuwe aanvraag &rarr;</a>
   </div>
 
@@ -820,9 +820,9 @@
 </footer>
 
 <script type="module">
-  import { watchAuth, getVveDocForCurrentUser, getGroupForCurrentUser, sendModuleRequestEmail, getTikkieConfig, isTikkieValid, logout, listMyDocRequests, getDocServiceConfig } from './assets/vve-auth.js?v59';
-  import { renderDocRequestList, needsAttention } from './assets/doc-requests-ui.js?v59';
-  import { PAYMENT_IBAN, PAYMENT_TNV, PAYMENT_PRICE } from './assets/firebase-config.js?v59';
+  import { watchAuth, getVveDocForCurrentUser, getGroupForCurrentUser, sendModuleRequestEmail, getTikkieConfig, isTikkieValid, logout, listMyDocRequests, getDocServiceConfig } from './assets/vve-auth.js?v61';
+  import { renderDocRequestList, needsAttention } from './assets/doc-requests-ui.js?v61';
+  import { PAYMENT_IBAN, PAYMENT_TNV, PAYMENT_PRICE } from './assets/firebase-config.js?v61';
 
 
   // Tabs E-learning / Extra diensten; de keuze staat in de URL (#diensten) zodat links uit mails er direct heen gaan.

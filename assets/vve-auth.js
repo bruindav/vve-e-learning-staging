@@ -1,4 +1,4 @@
-// fix 59
+// fix 61
 // Gedeelde Firebase Authentication + Firestore helpers.
 // Patroon: registratie met e-mail/wachtwoord -> pending-status -> admin keurt goed en
 // wijst modules toe -> bevestigingsmail bij registratie én bij goedkeuring (via EmailJS).
@@ -28,6 +28,7 @@ import {
   writeBatch,
   serverTimestamp,
   Timestamp,
+  Bytes,
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import {
   firebaseConfig,
@@ -38,9 +39,10 @@ import {
   ADMIN_EMAIL,
   DOC_SERVICE_PRICE,
   DOC_MAX_BYTES,
+  DOC_MAX_TOTAL_BYTES,
   PAYMENT_IBAN,
   PAYMENT_TNV,
-} from "./firebase-config.js?v59";
+} from "./firebase-config.js?v61";
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -282,14 +284,17 @@ export function isTikkieValid(cfg) {
 }
 
 // ======================= Documentdienst (statuten/reglement in simpele taal) =======================
-// Opslag zonder Firebase Storage: het bestand wordt als base64 in stukjes (chunks) van max. 720.000
-// tekens in de subcollectie docRequests/{id}/chunks bewaard (Firestore-limiet is 1 MiB per document).
+// Opslag zonder Firebase Storage: het bestand wordt binair (Bytes) in stukjes (chunks) van max. 700.000
+// bytes in de subcollectie docRequests/{id}/chunks bewaard (Firestore-limiet is 1 MiB per document).
+// Oudere aanvragen hebben base64-tekst; die blijven leesbaar.
 // Wie wat mag lezen is geregeld in firestore.rules — de volledige uitkomst is pas leesbaar nadat de
 // beheerder 'paid' op true heeft gezet; een voorbeeld (deels geblurde preview) eerder.
 
-const DOC_CHUNK_CHARS = 720000; // deelbaar door 4
-const DOC_MAX_CHUNKS = 10;
-export const DOC_MAX_RESULT_FILES = 10; // per aanvraag, elk max 5 MB
+const DOC_CHUNK_BYTES = 700000; // binair opgeslagen (Bytes); oudere aanvragen hebben base64-tekst van max. 720.000 tekens
+const DOC_BATCH_CHUNKS = 8; // stukken per commit (~5,6 MB; een commit mag geen 10 MiB halen)
+export const DOC_MAX_RESULT_FILES = 10; // per keer, elk max. DOC_MAX_BYTES
+export const DOC_MAX_MB = Math.round(DOC_MAX_BYTES / 1048576);
+export const DOC_MAX_TOTAL_MB = Math.round(DOC_MAX_TOTAL_BYTES / 1048576);
 const DOC_ALLOWED_EXT = ["pdf", "doc", "docx"];
 // Een (deels geblurde) preview mag ook een afbeelding zijn (screenshot/export als PNG of JPG).
 const PREVIEW_EXTRA_EXT = ["png", "jpg", "jpeg"];
@@ -316,7 +321,7 @@ function _fileExt(name) {
 export function validateDocFile(file, allowImage) {
   if (!file) throw new Error("Kies eerst een bestand.");
   if (file.size <= 0) throw new Error("Het bestand is leeg.");
-  if (file.size > DOC_MAX_BYTES) throw new Error("Het bestand '" + file.name + "' is te groot (" + (file.size / 1048576).toFixed(1).replace(".", ",") + " MB, maximaal 5 MB).");
+  if (file.size > DOC_MAX_BYTES) throw new Error("Het bestand '" + file.name + "' is te groot (" + (file.size / 1048576).toFixed(1).replace(".", ",") + " MB, maximaal " + DOC_MAX_MB + " MB per bestand). Tip: maak de PDF kleiner met een compressietool of scan met een lagere kwaliteit.");
   const ext = _fileExt(file.name);
   const okExt = DOC_ALLOWED_EXT.concat(allowImage ? PREVIEW_EXTRA_EXT : []);
   if (!okExt.includes(ext)) throw new Error("Bestand '" + file.name + "': alleen " + okExt.map((e) => "." + e).join(", ") + " is toegestaan.");
@@ -330,42 +335,62 @@ function _safeFileName(name) {
   return (cleaned || "document").slice(0, 120);
 }
 
-function _readAsBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Het bestand kon niet worden gelezen."));
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      const comma = result.indexOf(",");
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.readAsDataURL(file);
-  });
+const _chunkCountFor = (file) => Math.max(1, Math.ceil(file.size / DOC_CHUNK_BYTES));
+
+/** Voortgang over alle stukken van een upload: cb({done, total}). */
+function _progress(files, cb) {
+  const total = files.reduce((t, f) => t + _chunkCountFor(f), 0);
+  let done = 0;
+  return { total: total, step(n) { done += n; if (typeof cb === "function") { try { cb({ done: done, total: total }); } catch (e) { /* weergavefout mag de upload niet stoppen */ } } } };
 }
 
-async function _fileToChunks(file) {
-  const b64 = await _readAsBase64(file);
-  const chunks = [];
-  for (let i = 0; i < b64.length; i += DOC_CHUNK_CHARS) chunks.push(b64.slice(i, i + DOC_CHUNK_CHARS));
-  if (chunks.length > DOC_MAX_CHUNKS) throw new Error("Het bestand is te groot (maximaal 5 MB).");
-  return chunks;
+/**
+ * Schrijft een bestand als binaire chunks, in commits van DOC_BATCH_CHUNKS stukken. extraFirst(batch) mag in de
+ * eerste commit extra schrijfacties toevoegen (de aanvraag zelf). Geeft het aantal stukken terug.
+ */
+async function _putFileChunks(requestId, kind, prefix, file, extraFirst, prog) {
+  const count = _chunkCountFor(file);
+  for (let from = 0; from < count; from += DOC_BATCH_CHUNKS) {
+    const batch = writeBatch(db);
+    if (from === 0 && extraFirst) extraFirst(batch);
+    const to = Math.min(count, from + DOC_BATCH_CHUNKS);
+    for (let i = from; i < to; i++) {
+      let buf;
+      try { buf = await file.slice(i * DOC_CHUNK_BYTES, (i + 1) * DOC_CHUNK_BYTES).arrayBuffer(); }
+      catch (e) { throw new Error("Het bestand kon niet worden gelezen."); }
+      batch.set(doc(db, "docRequests", requestId, "chunks", prefix + "-" + i), { kind: kind, i: i, data: Bytes.fromUint8Array(new Uint8Array(buf)) });
+    }
+    await batch.commit();
+    prog.step(to - from);
+  }
+  return count;
+}
+
+function _chunkToBytes(data) {
+  if (data && typeof data.toUint8Array === "function") return data.toUint8Array(); // nieuw: Bytes
+  const bin = atob(String(data || "")); // oud: base64-tekst
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 async function _readChunks(requestId, kind, count) {
-  const parts = [];
-  for (let i = 0; i < count; i++) {
-    const snap = await getDoc(doc(db, "docRequests", requestId, "chunks", kind + "-" + i));
-    if (!snap.exists()) throw new Error("Het bestand is niet compleet of is al verwijderd.");
-    parts.push(snap.data().data);
+  const parts = new Array(count);
+  const PAR = 6; // een paar tegelijk: sneller bij grote bestanden
+  for (let from = 0; from < count; from += PAR) {
+    const idx = [];
+    for (let i = from; i < Math.min(count, from + PAR); i++) idx.push(i);
+    const snaps = await Promise.all(idx.map((i) => getDoc(doc(db, "docRequests", requestId, "chunks", kind + "-" + i))));
+    snaps.forEach((snap, k) => {
+      if (!snap.exists()) throw new Error("Het bestand is niet compleet of is al verwijderd.");
+      parts[idx[k]] = _chunkToBytes(snap.data().data);
+    });
   }
-  return parts.join("");
+  return parts;
 }
 
-function _triggerDownload(b64, fileName, mime) {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
+function _triggerDownload(parts, fileName, mime) {
+  const url = URL.createObjectURL(new Blob(parts, { type: mime || "application/octet-stream" }));
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
@@ -387,27 +412,83 @@ function _mimeForName(name) {
 
 /** Download een bestand (kind: 'source' | 'preview' | 'result') van een aanvraag. */
 export async function downloadDocFile(requestId, kind, count, fileName) {
-  const b64 = await _readChunks(requestId, kind, count);
-  _triggerDownload(b64, _safeFileName(fileName), _mimeForName(fileName));
+  const parts = await _readChunks(requestId, kind, count);
+  _triggerDownload(parts, _safeFileName(fileName), _mimeForName(fileName));
 }
 
-/** Chunk-id's: bestand 0 houdt de oude naam 'result-{i}' (compatibel met eerdere oplevering); bestand n>0 is 'result{n}-{i}'. */
-function _resultKind(f) {
-  return f === 0 ? "result" : "result" + f;
+// ---- soorten aanvragen (generiek: een nieuwe soort is één regel erbij) ----
+export const DOC_MAX_SOURCE_FILES = 5;
+export const DOC_KINDS = [
+  { key: "statuten", label: "Vereenvoudiging statuten", price: 65 },
+  { key: "reglement", label: "Vereenvoudiging huishoudelijk reglement", price: 65 },
+  { key: "polis", label: "Vereenvoudiging verzekeringspolis", price: null },
+  { key: "anders", label: "Anders\u2026", price: null },
+];
+
+export function docKind(key) {
+  return DOC_KINDS.find((k) => k.key === key) || null;
 }
 
-/** Download resultaatbestand nummer 'index' (0-based) van een aanvraag. */
-export async function downloadResultFile(requestId, index, count, fileName) {
-  const b64 = await _readChunks(requestId, _resultKind(index), count);
-  _triggerDownload(b64, _safeFileName(fileName), _mimeForName(fileName));
+export function fmtPrice(n) {
+  return "\u20AC" + (Math.round(Number(n) * 100) / 100).toString().replace(".", ",");
 }
 
-/** Lijst resultaatbestanden van een aanvraag; kent ook oudere aanvragen met één resultaat. */
-export function getResultFiles(req) {
-  if (Array.isArray(req.resultFiles) && req.resultFiles.length) return req.resultFiles;
-  if (req.resultChunks) return [{ name: req.resultName || "resultaat.pdf", chunks: req.resultChunks }];
+/** Indicatieve prijs van een soort als tekst, bijvoorbeeld "\u20AC65 (indicatief)" of "prijs in overleg". */
+export function kindPriceLabel(key) {
+  const k = docKind(key);
+  return k && k.price !== null ? fmtPrice(k.price) + " (indicatief)" : "prijs in overleg";
+}
+
+/** Titel van een aanvraag: de soort (bij 'anders' met omschrijving); oudere aanvragen tonen de bestandsnaam. */
+export function docTitle(req) {
+  const k = docKind(req.soort);
+  if (!k) return req.fileName || "(aanvraag)";
+  return k.key === "anders" && req.soortOmschrijving ? "Anders: " + req.soortOmschrijving : k.label;
+}
+
+/** Bestanden die de VvE meestuurde; kent ook oudere aanvragen met één bestand. */
+export function getSourceFiles(req) {
+  if (Array.isArray(req.sourceFiles) && req.sourceFiles.length) return req.sourceFiles;
+  if (req.chunkCount > 0) return [{ name: req.fileName || "document.pdf", chunks: req.chunkCount, size: req.fileSize || 0 }];
   return [];
 }
+
+/** Voorbeeldbestanden (deels geblurd). */
+export function getPreviewFiles(req) {
+  if (Array.isArray(req.previewFiles) && req.previewFiles.length) return req.previewFiles;
+  if (req.previewChunks) return [{ name: req.previewName || "voorbeeld.pdf", chunks: req.previewChunks }];
+  return [];
+}
+
+/** Definitieve versies: [{ n, files: [{name, chunks, size}] }], oplopend; oudere aanvragen tellen als versie 1. */
+export function getVersions(req) {
+  if (Array.isArray(req.versions) && req.versions.length) return req.versions.slice().sort((a, b) => a.n - b.n);
+  if (Array.isArray(req.resultFiles) && req.resultFiles.length) return [{ n: 1, files: req.resultFiles }];
+  if (req.resultChunks) return [{ n: 1, files: [{ name: req.resultName || "resultaat.pdf", chunks: req.resultChunks }] }];
+  return [];
+}
+
+/** Statustekst, rekening houdend met wat er al is opgeleverd. */
+export function docStatusLabel(req) {
+  if (req.status === "betaald") return getVersions(req).length ? "Betaald \u2014 volledig document beschikbaar" : "Betaald \u2014 definitieve versie volgt";
+  if (req.status === "opgeleverd") return getPreviewFiles(req).length ? DOC_STATUS_LABELS.opgeleverd : "Definitieve versie klaar \u2014 betaling open";
+  return DOC_STATUS_LABELS[req.status] || req.status;
+}
+
+// Chunk-id's per bestandsset. Bestand 0 van bron, voorbeeld en versie 1 houdt de oude naam (source-i, preview-i,
+// result-i), zodat eerdere aanvragen blijven werken. De 'kind' in elk chunk-document blijft source/preview/result:
+// daarop leunen de Firestore-regels.
+const _srcPrefix = (f) => (f === 0 ? "source" : "source" + f);
+const _prevPrefix = (f) => (f === 0 ? "preview" : "preview" + f);
+const _verPrefix = (n, f) => (n === 1 ? (f === 0 ? "result" : "result" + f) : "rv" + n + "f" + f);
+
+async function _downloadByPrefix(requestId, prefix, count, fileName) {
+  const parts = await _readChunks(requestId, prefix, count);
+  _triggerDownload(parts, _safeFileName(fileName), _mimeForName(fileName));
+}
+export const downloadSourceFile = (requestId, f, count, name) => _downloadByPrefix(requestId, _srcPrefix(f), count, name);
+export const downloadPreviewFile = (requestId, f, count, name) => _downloadByPrefix(requestId, _prevPrefix(f), count, name);
+export const downloadVersionFile = (requestId, n, f, count, name) => _downloadByPrefix(requestId, _verPrefix(n, f), count, name);
 
 export async function getDocServiceConfig() {
   const snap = await getDoc(doc(db, "config", "docService"));
@@ -439,43 +520,84 @@ export function safeTikkieUrl(link) {
   }
 }
 
-/** Een goedgekeurde VvE dient een aanvraag in (document + gewenst resultaat). */
-export async function createDocRequest(file, wens, aiConsent) {
+function _cleanSoort(soort, omschrijving) {
+  const k = docKind(soort);
+  if (!k) throw new Error("Kies wat je wilt laten vereenvoudigen.");
+  let om = "";
+  if (k.key === "anders") {
+    om = String(omschrijving || "").trim().slice(0, 100);
+    if (!om) throw new Error("Omschrijf kort welk document het is (bij 'Anders').");
+  }
+  return { soort: k.key, soortOmschrijving: om };
+}
+
+function _checkSourceFiles(files) {
+  const list = Array.prototype.slice.call(files || []);
+  if (!list.length) throw new Error("Kies minimaal \u00e9\u00e9n document.");
+  if (list.length > DOC_MAX_SOURCE_FILES) throw new Error("Maximaal " + DOC_MAX_SOURCE_FILES + " documenten per aanvraag.");
+  list.forEach((f) => validateDocFile(f, false));
+  _checkTotal(list);
+  return list;
+}
+
+function _checkTotal(list) {
+  const total = list.reduce((t, f) => t + f.size, 0);
+  if (total > DOC_MAX_TOTAL_BYTES) throw new Error("Samen zijn de documenten " + (total / 1048576).toFixed(1).replace(".", ",") + " MB; maximaal " + DOC_MAX_TOTAL_MB + " MB per aanvraag. Doe de rest in een tweede aanvraag.");
+}
+
+/**
+ * Schrijft de bronbestanden als chunks. Het eerste bestand gaat mee in de batch van de aanvraag zelf; elk volgend
+ * bestand krijgt een eigen batch (een commit mag niet te groot worden). De regels laten dit toe zolang de aanvraag
+ * op 'aangevraagd' staat.
+ */
+async function _writeSourceSet(reqRef, requestFields, files, onProgress) {
+  const meta = [];
+  const prog = _progress(files, onProgress);
+  for (let f = 0; f < files.length; f++) {
+    const n = await _putFileChunks(reqRef.id, "source", _srcPrefix(f), files[f], f === 0 ? (batch) => batch.set(reqRef, requestFields) : null, prog);
+    meta.push({ name: _safeFileName(files[f].name), chunks: n, size: files[f].size });
+  }
+  return meta;
+}
+
+/** Een goedgekeurde VvE dient een aanvraag in: soort, 1 tot 5 documenten en een optionele toelichting. */
+export async function createDocRequest(files, wens, aiConsent, soort, omschrijving, onProgress) {
   const user = auth.currentUser;
   if (!user) throw new Error("Je bent niet ingelogd.");
   if (aiConsent !== true) throw new Error("Je moet akkoord gaan met de verwerking door AI.");
-  validateDocFile(file);
-  // Aanvullende wensen zijn optioneel; zonder wensen vragen we de standaardversie (de rules eisen een niet-lege tekst).
-  const wensClean = String(wens || "").trim() || "Geen aanvullende wensen: een simpele, leesbare versie in begrijpelijke taal van het hele document.";
-  if (wensClean.length > 1000) throw new Error("De aanvullende wensen zijn te lang (maximaal 1000 tekens).");
+  const sk = _cleanSoort(soort, omschrijving);
+  const list = _checkSourceFiles(files);
+  const wensClean = String(wens || "").trim() || "Geen aanvullende toelichting: een simpele, leesbare versie in begrijpelijke taal van het hele document.";
+  if (wensClean.length > 1000) throw new Error("De toelichting is te lang (maximaal 1000 tekens).");
 
   const vve = await getVveDocForCurrentUser();
   if (!vve || vve.status !== "approved" || !vve.groupId) throw new Error("Alleen goedgekeurde accounts kunnen een aanvraag doen.");
   const group = await getGroupForCurrentUser();
 
-  const chunks = await _fileToChunks(file);
+  // Aantal stukken vooraf bepalen voor de velden op de aanvraag zelf
+  const sizes = list.map(_chunkCountFor);
   const reqRef = doc(collection(db, "docRequests"));
-  const batch = writeBatch(db);
-  batch.set(reqRef, {
+  const fields = {
     requesterUid: user.uid,
     requesterEmail: user.email,
     vveNaam: (group && group.naam) || vve.naam || "",
     groupId: vve.groupId,
+    soort: sk.soort,
     wens: wensClean,
-    fileName: _safeFileName(file.name),
-    fileSize: file.size,
-    chunkCount: chunks.length,
+    fileName: _safeFileName(list[0].name),
+    fileSize: list.reduce((t, f) => t + f.size, 0),
+    chunkCount: sizes.reduce((t, n) => t + n, 0),
+    sourceFiles: list.map((f, i) => ({ name: _safeFileName(f.name), chunks: sizes[i], size: f.size })),
     aiConsent: true,
     status: "aangevraagd",
     paid: false,
     createdAt: serverTimestamp(),
-  });
-  chunks.forEach((data, i) => {
-    batch.set(doc(db, "docRequests", reqRef.id, "chunks", "source-" + i), { kind: "source", i: i, data: data });
-  });
-  await batch.commit();
+  };
+  if (sk.soort === "anders") fields.soortOmschrijving = sk.soortOmschrijving;
+  await _writeSourceSet(reqRef, fields, list, onProgress);
 
-  await sendDocRequestEmails(user.email, vve.naam, (group && group.naam) || vve.naam, _safeFileName(file.name), wensClean);
+  const title = docTitle(fields);
+  await sendDocRequestEmails(user.email, vve.naam, (group && group.naam) || vve.naam, title, list.map((f) => _safeFileName(f.name)), wensClean);
   return reqRef.id;
 }
 
@@ -503,102 +625,121 @@ export async function decideDocRequest(req, accepted, reason) {
   await updateDoc(doc(db, "docRequests", req.id), accepted
     ? { status: "geaccepteerd" }
     : { status: "geweigerd", rejectReason: String(reason || "").slice(0, 500) });
-  return await sendDocDecisionEmail(req.requesterEmail, req.vveNaam, req.fileName, accepted, reason);
+  return await sendDocDecisionEmail(req.requesterEmail, req.vveNaam, docTitle(req), accepted, reason);
 }
 
-async function _replaceChunks(requestId, kind, file) {
-  const chunks = await _fileToChunks(file);
-  const batch = writeBatch(db);
-  chunks.forEach((data, i) => {
-    batch.set(doc(db, "docRequests", requestId, "chunks", kind + "-" + i), { kind: kind, i: i, data: data });
-  });
-  // Resten van een eerdere, grotere upload opruimen
-  for (let i = chunks.length; i < DOC_MAX_CHUNKS; i++) {
-    batch.delete(doc(db, "docRequests", requestId, "chunks", kind + "-" + i));
-  }
-  await batch.commit();
-  return chunks.length;
-}
-
-/**
- * Beheerder levert op. Standaard: deels geblurde preview + volledig resultaat, de VvE betaalt daarna.
- * Met alreadyPaid=true (betaling al afgehandeld, bv. buiten de app): alleen het volledige resultaat is
- * verplicht, de preview is optioneel, en het volledige document is direct te downloaden.
- * De uitkomst van de mail wordt teruggegeven (true/false), zodat het beheerscherm kan waarschuwen.
- */
-async function _writeResultFiles(requestId, files) {
+async function _writeSet(requestId, dataKind, prefixOf, files, onProgress) {
   const meta = [];
-  const keep = new Set();
-  const usedNames = new Set();
+  const used = new Set();
+  const prog = _progress(files, onProgress);
   for (let f = 0; f < files.length; f++) {
-    const file = files[f];
-    const chunks = await _fileToChunks(file);
-    const kind = _resultKind(f);
-    const batch = writeBatch(db);
-    chunks.forEach((data, i) => {
-      batch.set(doc(db, "docRequests", requestId, "chunks", kind + "-" + i), { kind: "result", i: i, data: data });
-      keep.add(kind + "-" + i);
-    });
-    await batch.commit();
-    // Unieke bestandsnaam, anders overschrijven downloads elkaar bij de VvE
-    let name = _safeFileName(file.name);
-    if (usedNames.has(name.toLowerCase())) {
+    const n = await _putFileChunks(requestId, dataKind, prefixOf(f), files[f], null, prog);
+    // Unieke bestandsnaam binnen de set, anders overschrijven downloads elkaar bij de VvE
+    let name = _safeFileName(files[f].name);
+    if (used.has(name.toLowerCase())) {
       const dot = name.lastIndexOf(".");
       name = (dot > 0 ? name.slice(0, dot) : name) + " (" + (f + 1) + ")" + (dot > 0 ? name.slice(dot) : "");
     }
-    usedNames.add(name.toLowerCase());
-    meta.push({ name: name, chunks: chunks.length, size: file.size });
+    used.add(name.toLowerCase());
+    meta.push({ name: name, chunks: n, size: files[f].size });
   }
-  // Resten van een eerdere oplevering (andere bestanden of meer stukken) opruimen
-  const old = await getDocs(query(collection(db, "docRequests", requestId, "chunks"), where("kind", "==", "result")));
+  return meta;
+}
+
+/** Ruimt chunks van een soort op die niet meer bij de huidige set horen (alleen voor het voorbeeld). */
+async function _pruneChunks(requestId, dataKind, keepIds) {
+  const old = await getDocs(query(collection(db, "docRequests", requestId, "chunks"), where("kind", "==", dataKind)));
   let batch = writeBatch(db);
   let n = 0;
   for (const d of old.docs) {
-    if (keep.has(d.id)) continue;
+    if (keepIds.has(d.id)) continue;
     batch.delete(d.ref);
     if (++n % 400 === 0) { await batch.commit(); batch = writeBatch(db); }
   }
   await batch.commit();
-  return meta;
 }
 
-/** Levert het resultaat op: 1 of meer bestanden (resultFiles), optioneel een preview. */
-export async function deliverDocRequest(req, previewFile, resultFiles, alreadyPaid) {
-  const files = Array.isArray(resultFiles) ? resultFiles.filter(Boolean) : (resultFiles ? [resultFiles] : []);
-  if (!alreadyPaid || previewFile) validateDocFile(previewFile, true);
-  if (!files.length) throw new Error("Kies het volledige resultaat.");
-  if (files.length > DOC_MAX_RESULT_FILES) throw new Error("Maximaal " + DOC_MAX_RESULT_FILES + " bestanden per aanvraag.");
-  files.forEach((f) => validateDocFile(f, false));
+function _checkOpleverFiles(files, allowImage) {
+  const list = Array.prototype.slice.call(files || []).filter(Boolean);
+  if (!list.length) throw new Error("Kies minimaal \u00e9\u00e9n bestand.");
+  if (list.length > DOC_MAX_RESULT_FILES) throw new Error("Maximaal " + DOC_MAX_RESULT_FILES + " bestanden per keer.");
+  list.forEach((f) => validateDocFile(f, allowImage));
+  const total = list.reduce((t, f) => t + f.size, 0);
+  if (total > 2 * DOC_MAX_TOTAL_BYTES) throw new Error("Samen is dit te groot (maximaal " + 2 * DOC_MAX_TOTAL_MB + " MB per keer).");
+  return list;
+}
+
+function _checkPrice(p) {
+  const n = Number(String(p).replace(",", "."));
+  if (!Number.isFinite(n) || n <= 0 || n > 5000) throw new Error("Vul een geldige definitieve prijs in (bijvoorbeeld 65).");
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Beheerder stuurt een proefversie (deels geblurd, 1 of meer bestanden) en de definitieve prijs.
+ * De VvE kan die downloaden en daarna betalen. Eerdere proefbestanden worden vervangen.
+ * De uitkomst van de mail wordt teruggegeven (true/false), zodat het beheerscherm kan waarschuwen.
+ */
+export async function deliverPreview(req, previewFiles, priceEur, onProgress) {
+  if (req.paid === true) throw new Error("Deze aanvraag is al betaald; een proefversie is niet meer nodig.");
+  const files = _checkOpleverFiles(previewFiles, true);
+  const price = _checkPrice(priceEur);
   const cfg = await getDocServiceConfig();
-  let previewChunks = 0, resultMeta;
-  if (previewFile) {
-    try { previewChunks = await _replaceChunks(req.id, "preview", previewFile); }
-    catch (e) { throw new Error("Preview uploaden mislukt: " + (e && e.message ? e.message : e)); }
-  }
-  try { resultMeta = await _writeResultFiles(req.id, files); }
-  catch (e) { throw new Error("Volledig resultaat uploaden mislukt: " + (e && e.message ? e.message : e)); }
-  const expiresAt = Timestamp.fromMillis(Date.now() + cfg.retentionDays * 86400000);
-  const data = {
-    status: alreadyPaid ? "betaald" : "opgeleverd",
-    resultFiles: resultMeta,
-    // Oude velden blijven gevuld met het eerste bestand (compatibel met oudere pagina's)
-    resultChunks: resultMeta[0].chunks,
-    resultName: resultMeta[0].name,
+  let meta;
+  try { meta = await _writeSet(req.id, "preview", _prevPrefix, files, onProgress); }
+  catch (e) { throw new Error("Proefversie uploaden mislukt: " + (e && e.message ? e.message : e)); }
+  const keep = new Set();
+  meta.forEach((m, f) => { for (let i = 0; i < m.chunks; i++) keep.add(_prevPrefix(f) + "-" + i); });
+  await _pruneChunks(req.id, "preview", keep);
+  await updateDoc(doc(db, "docRequests", req.id), {
+    status: "opgeleverd",
+    previewFiles: meta,
+    previewChunks: meta[0].chunks,
+    previewName: meta[0].name,
+    finalPriceEur: price,
     deliveredAt: serverTimestamp(),
-    expiresAt: expiresAt,
+    expiresAt: Timestamp.fromMillis(Date.now() + cfg.retentionDays * 86400000),
+  });
+  return await sendDocDeliveredEmail(req.requesterEmail, req.vveNaam, docTitle(req), cfg.retentionDays, price, true);
+}
+
+/**
+ * Beheerder uploadt een definitieve versie (1 of meer bestanden). Dit wordt telkens een nieuwe versie:
+ * eerdere versies blijven beschikbaar. Zolang er niet is betaald, blijft de versie voor de VvE op slot;
+ * met alreadyPaid=true (betaling al afgehandeld) of na 'Markeer als betaald' is hij direct te downloaden.
+ */
+export async function deliverFinal(req, files, opts) {
+  const o = opts || {};
+  const list = _checkOpleverFiles(files, false);
+  const paid = req.paid === true || o.alreadyPaid === true;
+  let price = req.finalPriceEur;
+  if (!paid || (o.priceEur !== undefined && o.priceEur !== "")) price = _checkPrice(o.priceEur !== undefined && o.priceEur !== "" ? o.priceEur : req.finalPriceEur);
+  if (!paid && !Number.isFinite(price)) throw new Error("Vul de definitieve prijs in; de VvE moet nog betalen.");
+  const cfg = await getDocServiceConfig();
+  const versions = getVersions(req);
+  const n = versions.length ? versions[versions.length - 1].n + 1 : 1;
+  let meta;
+  try { meta = await _writeSet(req.id, "result", (f) => _verPrefix(n, f), list, o.onProgress); }
+  catch (e) { throw new Error("Definitieve versie uploaden mislukt: " + (e && e.message ? e.message : e)); }
+  const nextVersions = versions.concat([{ n: n, files: meta, createdAtMs: Date.now() }]);
+  const data = {
+    versions: nextVersions,
+    deliveredAt: serverTimestamp(),
+    expiresAt: Timestamp.fromMillis(Date.now() + cfg.retentionDays * 86400000),
   };
-  if (previewFile) {
-    data.previewChunks = previewChunks;
-    data.previewName = _safeFileName(previewFile.name);
-  }
-  if (alreadyPaid) {
+  if (Number.isFinite(price)) data.finalPriceEur = price;
+  const wasWaiting = req.status === "opgeleverd";
+  if (paid) {
+    data.status = "betaald";
     data.paid = true;
-    data.paidAt = serverTimestamp();
+    if (req.paid !== true) data.paidAt = serverTimestamp();
+  } else {
+    data.status = "opgeleverd";
   }
   await updateDoc(doc(db, "docRequests", req.id), data);
-  // Mailfouten laten de oplevering niet mislukken (de VvE ziet de status ook op de pagina).
-  if (alreadyPaid) return await sendDocPaidEmail(req.requesterEmail, req.vveNaam, req.fileName, cfg.retentionDays);
-  return await sendDocDeliveredEmail(req.requesterEmail, req.vveNaam, req.fileName, cfg.retentionDays);
+  if (paid) return await sendDocPaidEmail(req.requesterEmail, req.vveNaam, docTitle(req), cfg.retentionDays, n);
+  if (!wasWaiting) return await sendDocDeliveredEmail(req.requesterEmail, req.vveNaam, docTitle(req), cfg.retentionDays, price, false);
+  return true;
 }
 
 /**
@@ -606,34 +747,38 @@ export async function deliverDocRequest(req, previewFile, resultFiles, alreadyPa
  * dienst per mail heeft aangevraagd. Het bronbestand (wat de VvE heeft gemaild) is optioneel.
  * De aanvraag staat direct op 'geaccepteerd'; daarna lever je op zoals gewoonlijk.
  */
-export async function createManualDocRequest(account, groupNaam, wens, sourceFile, aiConsentByMail) {
+export async function createManualDocRequest(account, groupNaam, wens, sourceFiles, aiConsentByMail, soort, omschrijving, onProgress) {
   if (!account || account.status !== "approved" || !account.groupId) throw new Error("Kies een goedgekeurd VvE-account.");
   if (aiConsentByMail !== true) throw new Error("Bevestig dat de VvE akkoord is met verwerking door AI.");
-  if (sourceFile) validateDocFile(sourceFile, false);
+  const sk = _cleanSoort(soort, omschrijving);
+  const list = Array.prototype.slice.call(sourceFiles || []).filter(Boolean);
+  if (list.length > DOC_MAX_SOURCE_FILES) throw new Error("Maximaal " + DOC_MAX_SOURCE_FILES + " documenten per aanvraag.");
+  list.forEach((f) => validateDocFile(f, false));
+  _checkTotal(list);
   const wensClean = String(wens || "").trim().slice(0, 1000) || "Aangevraagd per e-mail: een simpele, leesbare versie in begrijpelijke taal.";
-  const chunks = sourceFile ? await _fileToChunks(sourceFile) : [];
+  const sizes = list.map(_chunkCountFor);
   const reqRef = doc(collection(db, "docRequests"));
-  const batch = writeBatch(db);
-  batch.set(reqRef, {
+  const fields = {
     requesterUid: account.id,
     requesterEmail: account.email,
     vveNaam: String(groupNaam || account.naam || "").slice(0, 120),
     groupId: account.groupId,
+    soort: sk.soort,
     wens: wensClean,
-    fileName: sourceFile ? _safeFileName(sourceFile.name) : "Per e-mail aangeleverd",
-    fileSize: sourceFile ? sourceFile.size : 0,
-    chunkCount: chunks.length,
+    fileName: list.length ? _safeFileName(list[0].name) : "Per e-mail aangeleverd",
+    fileSize: list.reduce((t, f) => t + f.size, 0),
+    chunkCount: sizes.reduce((t, n) => t + n, 0),
+    sourceFiles: list.map((f, i) => ({ name: _safeFileName(f.name), chunks: sizes[i], size: f.size })),
     aiConsent: true,
     aiConsentVia: "email",
     manual: true,
     status: "geaccepteerd",
     paid: false,
     createdAt: serverTimestamp(),
-  });
-  chunks.forEach((data, i) => {
-    batch.set(doc(db, "docRequests", reqRef.id, "chunks", "source-" + i), { kind: "source", i: i, data: data });
-  });
-  await batch.commit();
+  };
+  if (sk.soort === "anders") fields.soortOmschrijving = sk.soortOmschrijving;
+  if (list.length) await _writeSourceSet(reqRef, fields, list, onProgress);
+  else await setDoc(reqRef, fields);
   return reqRef.id;
 }
 
@@ -646,7 +791,46 @@ export async function markDocRequestPaid(req) {
     // Na betaling opnieuw de volledige bewaartermijn om te downloaden
     expiresAt: Timestamp.fromMillis(Date.now() + cfg.retentionDays * 86400000),
   });
-  return await sendDocPaidEmail(req.requesterEmail, req.vveNaam, req.fileName, cfg.retentionDays);
+  const versions = getVersions(req);
+  if (versions.length) return await sendDocPaidEmail(req.requesterEmail, req.vveNaam, docTitle(req), cfg.retentionDays, versions[versions.length - 1].n);
+  return await sendDocPaymentReceivedEmail(req.requesterEmail, req.vveNaam, docTitle(req));
+}
+
+/** Grove schatting (bovengrens) van de opslag die de documentdienst gebruikt, in bytes. 1 stuk telt als 720.000 bytes. */
+export const DOC_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024; // gratis Spark-plan: 1 GiB totaal
+export function estimateDocStorageBytes(requests) {
+  let chunks = 0;
+  (requests || []).forEach((r) => {
+    getSourceFiles(r).forEach((f) => { chunks += f.chunks || 0; });
+    getPreviewFiles(r).forEach((f) => { chunks += f.chunks || 0; });
+    getVersions(r).forEach((v) => v.files.forEach((f) => { chunks += f.chunks || 0; }));
+  });
+  return chunks * 720000;
+}
+
+/** Toont een voortgangsbalk in parent en geeft de callback voor onProgress terug (cb.done() verbergt de balk weer). */
+export function attachProgress(parent) {
+  const wrap = document.createElement("div");
+  wrap.style.cssText = "display:none; margin:10px 0;";
+  const track = document.createElement("div");
+  track.style.cssText = "height:8px; background:#e6e2d8; border-radius:4px; overflow:hidden;";
+  const bar = document.createElement("div");
+  bar.style.cssText = "height:100%; width:0%; background:#2f6b4f; transition:width .15s;";
+  track.appendChild(bar);
+  const label = document.createElement("div");
+  label.style.cssText = "font-size:12px; margin-top:4px;";
+  label.setAttribute("role", "status");
+  wrap.appendChild(track);
+  wrap.appendChild(label);
+  parent.appendChild(wrap);
+  const cb = (p) => {
+    wrap.style.display = "block";
+    const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    bar.style.width = pct + "%";
+    label.textContent = "Uploaden\u2026 " + pct + "% \u2014 laat deze pagina open staan";
+  };
+  cb.done = () => { wrap.style.display = "none"; bar.style.width = "0%"; };
+  return cb;
 }
 
 export async function deleteDocRequest(requestId) {
@@ -700,49 +884,62 @@ async function _sendDocMail(to, toName, subject, body, label) {
   }
 }
 
-export async function sendDocRequestEmails(email, naam, vveNaam, fileName, wens) {
+export async function sendDocRequestEmails(email, naam, vveNaam, title, fileNames, wens) {
+  const names = Array.isArray(fileNames) ? fileNames.join(", ") : String(fileNames || "");
   await _sendDocMail(ADMIN_EMAIL, "Dave", "Nieuwe aanvraag documentdienst \u2014 VvE e-learning",
-    "Er is een aanvraag binnengekomen voor 'Statuten en reglement in simpele taal':\n\n" +
+    "Er is een aanvraag binnengekomen: " + title + "\n\n" +
     "VvE: " + (vveNaam || "(niet ingevuld)") + "\n" +
     "E-mail: " + email + "\n" +
-    "Bestand: " + fileName + "\n\n" +
-    "Aanvullende wensen:\n" + wens + "\n\n" +
+    "Documenten: " + names + "\n\n" +
+    "Toelichting:\n" + wens + "\n\n" +
     "Beoordeel de aanvraag in het beheerscherm:\n" + _adminLink(), "beheer-notificatie documentaanvraag");
-  await _sendDocMail(email, naam, "Aanvraag ontvangen \u2014 statuten en reglement in simpele taal",
-    "Bedankt voor je aanvraag! We hebben je document '" + fileName + "' ontvangen.\n\n" +
-    "Zodra we de aanvraag hebben beoordeeld, krijg je bericht. Het document wordt verwerkt met behulp van AI, zoals je bij de aanvraag hebt aangegeven. " +
-    "Je betaalt (" + DOC_SERVICE_PRICE + ") pas nadat je een voorbeeld hebt gezien.\n\n" +
+  await _sendDocMail(email, naam, "Aanvraag ontvangen \u2014 " + title,
+    "Bedankt voor je aanvraag! We hebben je document(en) ontvangen: " + names + ".\n\n" +
+    "Zodra we de aanvraag hebben beoordeeld, krijg je bericht. De documenten worden verwerkt met behulp van AI, zoals je bij de aanvraag hebt aangegeven. " +
+    "Bij het voorbeeld ontvang je de definitieve prijs; je betaalt pas nadat je het voorbeeld hebt gezien.\n\n" +
     "Je volgt de status hier:\n" + _docPageLink(), "bevestiging documentaanvraag");
 }
 
-export async function sendDocDecisionEmail(email, naam, fileName, accepted, reason) {
+export async function sendDocDecisionEmail(email, naam, title, accepted, reason) {
   if (accepted) {
     return await _sendDocMail(email, naam, "Je aanvraag is geaccepteerd \u2014 VvE e-learning",
-      "Goed nieuws: we gaan aan de slag met je document '" + fileName + "'.\n\n" +
+      "Goed nieuws: we gaan aan de slag met je aanvraag '" + title + "'.\n\n" +
       "Je ontvangt een bericht zodra het voorbeeld klaarstaat.\n\n" + _docPageLink(), "acceptatiemail");
   } else {
     return await _sendDocMail(email, naam, "Over je aanvraag \u2014 VvE e-learning",
-      "Helaas kunnen we je aanvraag voor '" + fileName + "' niet in behandeling nemen." +
+      "Helaas kunnen we je aanvraag '" + title + "' niet in behandeling nemen." +
       (reason ? "\n\nToelichting:\n" + reason : "") +
       "\n\nHeb je vragen? Reageer gerust op deze mail.", "weigeringsmail");
   }
 }
 
-export async function sendDocDeliveredEmail(email, naam, fileName, retentionDays) {
-  return await _sendDocMail(email, naam, "Je voorbeeld staat klaar \u2014 VvE e-learning",
-    "Het voorbeeld van je document '" + fileName + "' staat klaar. Een deel van het voorbeeld is bewust onleesbaar (geblurd) gemaakt, zodat je kunt zien hoe de simpele versie eruitziet.\n\n" +
-    "Bevalt het? Maak " + DOC_SERVICE_PRICE + " over naar " + PAYMENT_IBAN + " t.n.v. " + PAYMENT_TNV +
+export async function sendDocDeliveredEmail(email, naam, title, retentionDays, priceEur, hasPreview) {
+  const price = Number.isFinite(priceEur) ? fmtPrice(priceEur) : DOC_SERVICE_PRICE;
+  return await _sendDocMail(email, naam, (hasPreview ? "Je voorbeeld staat klaar" : "Je document staat klaar") + " \u2014 VvE e-learning",
+    (hasPreview
+      ? "Het voorbeeld van '" + title + "' staat klaar. Een deel van het voorbeeld is bewust onleesbaar (geblurd) gemaakt, zodat je kunt zien hoe de simpele versie eruitziet.\n\n"
+      : "De simpele versie van '" + title + "' staat klaar. Na betaling kun je hem downloaden.\n\n") +
+    "De definitieve prijs is " + price + ". Maak dat bedrag over naar " + PAYMENT_IBAN + " t.n.v. " + PAYMENT_TNV +
     ", of betaal via de Tikkie-link op de pagina. Zodra de betaling binnen is, schakelen we het volledige document voor je vrij.\n\n" +
     (retentionDays ? "Let op: je bestanden worden " + retentionDays + " dagen bewaard en daarna verwijderd.\n\n" : "") +
     _docPageLink(), "opleveringsmail");
 }
 
-export async function sendDocPaidEmail(email, naam, fileName, retentionDays) {
-  return await _sendDocMail(email, naam, "Je document is beschikbaar \u2014 VvE e-learning",
-    "Bedankt voor je betaling! Je volledige document staat klaar om te downloaden.\n\n" +
+export async function sendDocPaidEmail(email, naam, title, retentionDays, versionN) {
+  const improved = versionN > 1;
+  return await _sendDocMail(email, naam, (improved ? "Er is een verbeterde versie beschikbaar" : "Je document is beschikbaar") + " \u2014 VvE e-learning",
+    (improved
+      ? "Er staat een verbeterde versie voor je klaar van '" + title + "'. Eerdere versies blijven ook beschikbaar.\n\n"
+      : "Bedankt voor je betaling! Je volledige document van '" + title + "' staat klaar om te downloaden.\n\n") +
     "Download het binnen " + retentionDays + " dagen \u2014 daarna wordt het uit veiligheids- en privacyoverwegingen verwijderd.\n\n" +
-    "Let op: de samenvatting is een hulpmiddel en vervangt de officiële stukken niet. Voor rechten en plichten blijven de statuten en het reglement zelf leidend.\n\n" +
+    "Let op: de samenvatting is een hulpmiddel en vervangt de offici\u00eble stukken niet. Voor rechten en plichten blijven de statuten en het reglement zelf leidend.\n\n" +
     _docPageLink(), "betaalbevestiging documentdienst");
+}
+
+export async function sendDocPaymentReceivedEmail(email, naam, title) {
+  return await _sendDocMail(email, naam, "Betaling ontvangen \u2014 VvE e-learning",
+    "Bedankt voor je betaling voor '" + title + "'. De definitieve versie volgt zo snel mogelijk; je krijgt een mail zodra hij klaarstaat.\n\n" +
+    _docPageLink(), "betaling ontvangen");
 }
 
 // ======================= EmailJS bevestigingsmails =======================

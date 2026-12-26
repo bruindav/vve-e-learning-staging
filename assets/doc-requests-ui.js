@@ -1,10 +1,11 @@
-// fix 59
+// fix 61
 // Gedeelde weergave van de documentaanvragen van een VvE: per aanvraag een eigen blok.
 // Alle tekst gaat via textContent (nooit innerHTML), zodat gegevens uit de database niets kunnen uitvoeren.
 import {
-  downloadDocFile, downloadResultFile, getResultFiles, safeTikkieUrl, DOC_STATUS_LABELS
-} from "./vve-auth.js?v59";
-import { DOC_SERVICE_PRICE, PAYMENT_IBAN, PAYMENT_TNV } from "./firebase-config.js?v59";
+  downloadPreviewFile, downloadVersionFile, getPreviewFiles, getVersions, getSourceFiles,
+  docTitle, docStatusLabel, kindPriceLabel, fmtPrice, safeTikkieUrl
+} from "./vve-auth.js?v61";
+import { DOC_SERVICE_PRICE, PAYMENT_IBAN, PAYMENT_TNV } from "./firebase-config.js?v61";
 
 const CSS = `
 .dr-card{background:var(--paper,#ECE4D1); border-radius:4px; padding:20px 22px; margin:0 0 16px; border-left:4px solid var(--amber,#C98A2C);
@@ -94,8 +95,10 @@ function downloadBtn(label, fetcher, ghost) {
 
 function paymentBlock(req, cfg) {
   const box = div("dr-pay");
-  const l1 = div(); l1.append("Kosten: ");
-  const s1 = document.createElement("strong"); s1.textContent = DOC_SERVICE_PRICE; l1.appendChild(s1);
+  const l1 = div(); l1.append("Definitieve prijs: ");
+  const s1 = document.createElement("strong");
+  s1.textContent = Number.isFinite(req.finalPriceEur) ? fmtPrice(req.finalPriceEur) : DOC_SERVICE_PRICE;
+  l1.appendChild(s1);
   const l2 = div(); l2.append("Overmaken naar ");
   const s2 = document.createElement("strong"); s2.textContent = PAYMENT_IBAN; l2.appendChild(s2);
   l2.append(" t.n.v. " + PAYMENT_TNV);
@@ -139,34 +142,73 @@ function retentionNote(req, cfg) {
   return box;
 }
 
+function priceLine(req) {
+  if (req.status === "geweigerd") return null;
+  if (Number.isFinite(req.finalPriceEur)) return "Definitieve prijs: " + fmtPrice(req.finalPriceEur);
+  if (req.soort) return "Indicatieve prijs: " + kindPriceLabel(req.soort).replace(" (indicatief)", "") + ". De definitieve prijs ontvang je bij het voorbeeld.";
+  return null;
+}
+
+function fileButtons(req, files, fetcherFor, many) {
+  const out = [];
+  files.forEach(function (rf, idx) {
+    const label = files.length === 1 && !many ? "Download volledig document" : "Download " + (files.length > 1 ? (idx + 1) + "/" + files.length + ": " : "") + rf.name;
+    out.push(downloadBtn(label, fetcherFor(rf, idx), false));
+  });
+  return out;
+}
+
 /** Eén blok voor één aanvraag. cfg = { retentionDays, tikkieLink, tikkieExpiresAt }. */
 export function renderDocRequest(req, cfg) {
   ensureCss();
   const card = div("dr-card" + (needsAttention(req) ? " dr-attn" : ""));
   const head = div("dr-head");
-  head.appendChild(div("dr-file", req.fileName || "(bestand)"));
-  head.appendChild(div("dr-badge" + (req.status === "betaald" ? " good" : req.status === "geweigerd" ? " bad" : ""),
-    DOC_STATUS_LABELS[req.status] || req.status));
+  head.appendChild(div("dr-file", docTitle(req)));
+  head.appendChild(div("dr-badge" + (req.status === "betaald" ? " good" : req.status === "geweigerd" ? " bad" : ""), docStatusLabel(req)));
   card.appendChild(head);
   card.appendChild(div("dr-meta", "Aangevraagd op " + (fmtDate(req.createdAt) || "\u2026")));
+  const src = getSourceFiles(req).map((x) => x.name);
+  if (req.soort && src.length) card.appendChild(div("dr-meta", (src.length > 1 ? "Documenten: " : "Document: ") + src.join(", ")));
+  const pl = priceLine(req);
+  if (pl) card.appendChild(div("dr-meta", pl));
   const rn = retentionNote(req, cfg);
   if (rn) card.appendChild(rn);
-  card.appendChild(div("dr-wens", req.wens || ""));
+  if (req.wens) {
+    const w = div("dr-wens", req.wens);
+    card.appendChild(w);
+  }
   if (req.status === "geweigerd" && req.rejectReason) card.appendChild(div("dr-meta", "Toelichting: " + req.rejectReason));
 
+  const versions = getVersions(req);
+  const paid = req.status === "betaald" && req.paid === true;
   const actions = div("dr-actions");
-  if ((req.status === "opgeleverd" || req.status === "betaald") && req.previewChunks) {
-    actions.appendChild(downloadBtn("Download voorbeeld (deels geblurd)",
-      () => downloadDocFile(req.id, "preview", req.previewChunks, req.previewName || "voorbeeld.pdf"), true));
-  }
-  if (req.status === "betaald" && req.paid === true) {
-    const files = getResultFiles(req);
-    files.forEach(function (rf, idx) {
-      const label = files.length === 1 ? "Download volledig document" : "Download " + (idx + 1) + "/" + files.length + ": " + rf.name;
-      actions.appendChild(downloadBtn(label, () => downloadResultFile(req.id, idx, rf.chunks, rf.name), false));
+  const previews = getPreviewFiles(req);
+  // Het voorbeeld is er om te beoordelen; zodra de definitieve versie beschikbaar is, hebben we het niet meer nodig.
+  if ((req.status === "opgeleverd" || (paid && !versions.length)) && previews.length) {
+    previews.forEach(function (pf, idx) {
+      const b = downloadBtn("Download voorbeeld" + (previews.length > 1 ? " " + (idx + 1) + "/" + previews.length : "") + " (deels geblurd)",
+        () => downloadPreviewFile(req.id, idx, pf.chunks, pf.name), true);
+      actions.appendChild(b);
     });
   }
   if (actions.childNodes.length) card.appendChild(actions);
+
+  if (paid && versions.length) {
+    const sorted = versions.slice().sort((a, b) => b.n - a.n);
+    sorted.forEach(function (v, i) {
+      const grp = div("dr-actions");
+      if (sorted.length > 1) {
+        const h = div("dr-meta", "Versie " + v.n + (i === 0 ? " (nieuwste)" : ""));
+        h.style.cssText = "width:100%; font-weight:600; margin:8px 0 0;";
+        card.appendChild(h);
+      }
+      fileButtons(req, v.files, (rf, idx) => () => downloadVersionFile(req.id, v.n, idx, rf.chunks, rf.name), sorted.length > 1)
+        .forEach((b) => grp.appendChild(b));
+      card.appendChild(grp);
+    });
+  } else if (req.status === "opgeleverd" && versions.length) {
+    card.appendChild(div("dr-meta", "De definitieve versie staat klaar en wordt beschikbaar zodra je betaald hebt."));
+  }
   if (req.status === "opgeleverd") card.appendChild(paymentBlock(req, cfg));
   return card;
 }
