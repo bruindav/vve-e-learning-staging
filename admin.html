@@ -187,10 +187,10 @@
     approveVveNewGroup, approveVveLinkGroup, confirmGroupModuleAccess, unlinkVveFromGroup,
     deleteVve, getTikkieConfig, setTikkieConfig, logout,
     getAllDocRequests, decideDocRequest, deliverDocRequest, createManualDocRequest, markDocRequestPaid, deleteDocRequest,
-    sweepExpiredDocRequests, downloadDocFile, getDocServiceConfig, setDocServiceConfig, safeTikkieUrl,
+    sweepExpiredDocRequests, downloadDocFile, getResultFiles, getDocServiceConfig, setDocServiceConfig, safeTikkieUrl,
     DOC_STATUS_LABELS
-  } from './assets/vve-auth.js?v56';
-  import { ADMIN_EMAIL, ALL_MODULES } from './assets/firebase-config.js?v56';
+  } from './assets/vve-auth.js?v58';
+  import { ADMIN_EMAIL, ALL_MODULES } from './assets/firebase-config.js?v58';
 
   // Beveiliging: alle door gebruikers ingevoerde tekst (naam, e-mail) wordt ge\u00ebscaped
   // voordat die in innerHTML terechtkomt (voorkomt stored XSS).
@@ -839,9 +839,9 @@
       l1.style.cssText = 'display:block; font-size:12.5px; font-weight:600; margin-bottom:4px;';
       var f1 = document.createElement('input'); f1.type = 'file'; f1.accept = '.pdf,.doc,.docx,.png,.jpg,.jpeg';
       f1.style.cssText = 'display:block; margin-bottom:10px;';
-      var l2 = document.createElement('label'); l2.textContent = 'Volledig resultaat (PDF/Word, max 5 MB)';
+      var l2 = document.createElement('label'); l2.textContent = 'Volledig resultaat: 1 of meer bestanden (PDF/Word, max 5 MB per bestand, max 10). Opnieuw opleveren vervangt alle bestanden.';
       l2.style.cssText = 'display:block; font-size:12.5px; font-weight:600; margin-bottom:4px;';
-      var f2 = document.createElement('input'); f2.type = 'file'; f2.accept = '.pdf,.doc,.docx';
+      var f2 = document.createElement('input'); f2.type = 'file'; f2.accept = '.pdf,.doc,.docx'; f2.multiple = true;
       f2.style.cssText = 'display:block; margin-bottom:10px;';
       var paidWrap = document.createElement('label');
       paidWrap.style.cssText = 'display:flex; gap:8px; align-items:flex-start; font-size:13px; line-height:1.5; margin-bottom:10px;';
@@ -854,9 +854,9 @@
       var deliverLabel = req.status === 'geaccepteerd' ? 'Opleveren (mail naar VvE)' : 'Opnieuw opleveren (mail naar VvE)';
       up.appendChild(mkBtn(deliverLabel, '', async function(){
         var already = paidCb.checked;
-        if (!f2.files[0]) throw new Error('Kies het volledige resultaat.');
+        if (!f2.files.length) throw new Error('Kies het volledige resultaat (een of meer bestanden).');
         if (!already && !f1.files[0]) throw new Error('Kies ook een preview, of vink aan dat de betaling al is afgehandeld.');
-        var okD = await deliverDocRequest(req, f1.files[0] || null, f2.files[0], already); await renderDocs();
+        var okD = await deliverDocRequest(req, f1.files[0] || null, Array.prototype.slice.call(f2.files), already); await renderDocs();
         if (!okD) alert('Opgeleverd, maar de mail naar de VvE kon niet worden verstuurd. Laat de VvE weten dat het klaarstaat (zie de browserconsole voor de reden).');
       }));
       actions.appendChild(up);

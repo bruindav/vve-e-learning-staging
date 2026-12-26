@@ -1,4 +1,4 @@
-// fix 56
+// fix 58
 // Gedeelde Firebase Authentication + Firestore helpers.
 // Patroon: registratie met e-mail/wachtwoord -> pending-status -> admin keurt goed en
 // wijst modules toe -> bevestigingsmail bij registratie én bij goedkeuring (via EmailJS).
@@ -40,7 +40,7 @@ import {
   DOC_MAX_BYTES,
   PAYMENT_IBAN,
   PAYMENT_TNV,
-} from "./firebase-config.js?v56";
+} from "./firebase-config.js?v58";
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -289,6 +289,7 @@ export function isTikkieValid(cfg) {
 
 const DOC_CHUNK_CHARS = 720000; // deelbaar door 4
 const DOC_MAX_CHUNKS = 10;
+export const DOC_MAX_RESULT_FILES = 10; // per aanvraag, elk max 5 MB
 const DOC_ALLOWED_EXT = ["pdf", "doc", "docx"];
 // Een (deels geblurde) preview mag ook een afbeelding zijn (screenshot/export als PNG of JPG).
 const PREVIEW_EXTRA_EXT = ["png", "jpg", "jpeg"];
@@ -388,6 +389,24 @@ function _mimeForName(name) {
 export async function downloadDocFile(requestId, kind, count, fileName) {
   const b64 = await _readChunks(requestId, kind, count);
   _triggerDownload(b64, _safeFileName(fileName), _mimeForName(fileName));
+}
+
+/** Chunk-id's: bestand 0 houdt de oude naam 'result-{i}' (compatibel met eerdere oplevering); bestand n>0 is 'result{n}-{i}'. */
+function _resultKind(f) {
+  return f === 0 ? "result" : "result" + f;
+}
+
+/** Download resultaatbestand nummer 'index' (0-based) van een aanvraag. */
+export async function downloadResultFile(requestId, index, count, fileName) {
+  const b64 = await _readChunks(requestId, _resultKind(index), count);
+  _triggerDownload(b64, _safeFileName(fileName), _mimeForName(fileName));
+}
+
+/** Lijst resultaatbestanden van een aanvraag; kent ook oudere aanvragen met één resultaat. */
+export function getResultFiles(req) {
+  if (Array.isArray(req.resultFiles) && req.resultFiles.length) return req.resultFiles;
+  if (req.resultChunks) return [{ name: req.resultName || "resultaat.pdf", chunks: req.resultChunks }];
+  return [];
 }
 
 export async function getDocServiceConfig() {
@@ -507,22 +526,64 @@ async function _replaceChunks(requestId, kind, file) {
  * verplicht, de preview is optioneel, en het volledige document is direct te downloaden.
  * De uitkomst van de mail wordt teruggegeven (true/false), zodat het beheerscherm kan waarschuwen.
  */
-export async function deliverDocRequest(req, previewFile, resultFile, alreadyPaid) {
+async function _writeResultFiles(requestId, files) {
+  const meta = [];
+  const keep = new Set();
+  const usedNames = new Set();
+  for (let f = 0; f < files.length; f++) {
+    const file = files[f];
+    const chunks = await _fileToChunks(file);
+    const kind = _resultKind(f);
+    const batch = writeBatch(db);
+    chunks.forEach((data, i) => {
+      batch.set(doc(db, "docRequests", requestId, "chunks", kind + "-" + i), { kind: "result", i: i, data: data });
+      keep.add(kind + "-" + i);
+    });
+    await batch.commit();
+    // Unieke bestandsnaam, anders overschrijven downloads elkaar bij de VvE
+    let name = _safeFileName(file.name);
+    if (usedNames.has(name.toLowerCase())) {
+      const dot = name.lastIndexOf(".");
+      name = (dot > 0 ? name.slice(0, dot) : name) + " (" + (f + 1) + ")" + (dot > 0 ? name.slice(dot) : "");
+    }
+    usedNames.add(name.toLowerCase());
+    meta.push({ name: name, chunks: chunks.length, size: file.size });
+  }
+  // Resten van een eerdere oplevering (andere bestanden of meer stukken) opruimen
+  const old = await getDocs(query(collection(db, "docRequests", requestId, "chunks"), where("kind", "==", "result")));
+  let batch = writeBatch(db);
+  let n = 0;
+  for (const d of old.docs) {
+    if (keep.has(d.id)) continue;
+    batch.delete(d.ref);
+    if (++n % 400 === 0) { await batch.commit(); batch = writeBatch(db); }
+  }
+  await batch.commit();
+  return meta;
+}
+
+/** Levert het resultaat op: 1 of meer bestanden (resultFiles), optioneel een preview. */
+export async function deliverDocRequest(req, previewFile, resultFiles, alreadyPaid) {
+  const files = Array.isArray(resultFiles) ? resultFiles.filter(Boolean) : (resultFiles ? [resultFiles] : []);
   if (!alreadyPaid || previewFile) validateDocFile(previewFile, true);
-  validateDocFile(resultFile, false);
+  if (!files.length) throw new Error("Kies het volledige resultaat.");
+  if (files.length > DOC_MAX_RESULT_FILES) throw new Error("Maximaal " + DOC_MAX_RESULT_FILES + " bestanden per aanvraag.");
+  files.forEach((f) => validateDocFile(f, false));
   const cfg = await getDocServiceConfig();
-  let previewChunks = 0, resultChunks;
+  let previewChunks = 0, resultMeta;
   if (previewFile) {
     try { previewChunks = await _replaceChunks(req.id, "preview", previewFile); }
     catch (e) { throw new Error("Preview uploaden mislukt: " + (e && e.message ? e.message : e)); }
   }
-  try { resultChunks = await _replaceChunks(req.id, "result", resultFile); }
+  try { resultMeta = await _writeResultFiles(req.id, files); }
   catch (e) { throw new Error("Volledig resultaat uploaden mislukt: " + (e && e.message ? e.message : e)); }
   const expiresAt = Timestamp.fromMillis(Date.now() + cfg.retentionDays * 86400000);
   const data = {
     status: alreadyPaid ? "betaald" : "opgeleverd",
-    resultChunks: resultChunks,
-    resultName: _safeFileName(resultFile.name),
+    resultFiles: resultMeta,
+    // Oude velden blijven gevuld met het eerste bestand (compatibel met oudere pagina's)
+    resultChunks: resultMeta[0].chunks,
+    resultName: resultMeta[0].name,
     deliveredAt: serverTimestamp(),
     expiresAt: expiresAt,
   };
@@ -537,7 +598,7 @@ export async function deliverDocRequest(req, previewFile, resultFile, alreadyPai
   await updateDoc(doc(db, "docRequests", req.id), data);
   // Mailfouten laten de oplevering niet mislukken (de VvE ziet de status ook op de pagina).
   if (alreadyPaid) return await sendDocPaidEmail(req.requesterEmail, req.vveNaam, req.fileName, cfg.retentionDays);
-  return await sendDocDeliveredEmail(req.requesterEmail, req.vveNaam, req.fileName);
+  return await sendDocDeliveredEmail(req.requesterEmail, req.vveNaam, req.fileName, cfg.retentionDays);
 }
 
 /**
@@ -667,11 +728,12 @@ export async function sendDocDecisionEmail(email, naam, fileName, accepted, reas
   }
 }
 
-export async function sendDocDeliveredEmail(email, naam, fileName) {
+export async function sendDocDeliveredEmail(email, naam, fileName, retentionDays) {
   return await _sendDocMail(email, naam, "Je voorbeeld staat klaar \u2014 VvE e-learning",
     "Het voorbeeld van je document '" + fileName + "' staat klaar. Een deel van het voorbeeld is bewust onleesbaar (geblurd) gemaakt, zodat je kunt zien hoe de simpele versie eruitziet.\n\n" +
     "Bevalt het? Maak " + DOC_SERVICE_PRICE + " over naar " + PAYMENT_IBAN + " t.n.v. " + PAYMENT_TNV +
     ", of betaal via de Tikkie-link op de pagina. Zodra de betaling binnen is, schakelen we het volledige document voor je vrij.\n\n" +
+    (retentionDays ? "Let op: je bestanden worden " + retentionDays + " dagen bewaard en daarna verwijderd.\n\n" : "") +
     _docPageLink(), "opleveringsmail");
 }
 
