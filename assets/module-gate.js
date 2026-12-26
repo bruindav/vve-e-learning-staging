@@ -1,5 +1,5 @@
-// fix 58
-import { watchAuth, hasModuleAccess, getVveDocForCurrentUser, markModuleStarted, markModuleCompleted } from "./vve-auth.js?v58";
+// fix 59
+import { watchAuth, hasModuleAccess, getVveDocForCurrentUser, markModuleStarted, markModuleCompleted } from "./vve-auth.js?v59";
 
 function showScreen(opts) {
   document.documentElement.style.visibility = "";

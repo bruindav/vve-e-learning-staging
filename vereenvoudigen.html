@@ -1,4 +1,4 @@
-<!-- fix 58 -->
+<!-- fix 59 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -108,10 +108,7 @@
       <div class="price">Prijs: <span id="priceLabel"></span> per document</div>
     </div>
 
-    <div id="myReqsWrap" style="display:none;">
-    <h2 id="myReqs">Jouw aanvragen</h2>
-    <div id="reqList"></div>
-    </div>
+    <p class="hint" style="margin:0 0 4px;">Je eerdere aanvragen, downloads en betalingen vind je op het overzicht onder <a href="index.html#diensten">Extra diensten</a>.</p>
 
     <h2>Nieuwe aanvraag</h2>
     <form id="reqForm" class="card" novalidate>
@@ -146,10 +143,10 @@
 
 <script type="module">
   import {
-    watchAuth, getVveDocForCurrentUser, createDocRequest, listMyDocRequests, downloadDocFile, downloadResultFile, getResultFiles,
-    getDocServiceConfig, safeTikkieUrl, validateDocFile, DOC_STATUS_LABELS, logout
-  } from './assets/vve-auth.js?v58';
-  import { DOC_SERVICE_PRICE, PAYMENT_IBAN, PAYMENT_TNV } from './assets/firebase-config.js?v58';
+    watchAuth, getVveDocForCurrentUser, createDocRequest, listMyDocRequests,
+    getDocServiceConfig, validateDocFile, logout
+  } from './assets/vve-auth.js?v59';
+  import { DOC_SERVICE_PRICE } from './assets/firebase-config.js?v59';
 
   const $ = (id) => document.getElementById(id);
   const gate = $('gate'), app = $('app');
@@ -180,148 +177,6 @@
     return ts.toDate().toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' });
   }
 
-  function paymentBlock(req){
-    const box = document.createElement('div');
-    box.className = 'pay';
-    const l1 = document.createElement('div');
-    l1.append('Kosten: ');
-    const s1 = document.createElement('strong'); s1.textContent = DOC_SERVICE_PRICE; l1.appendChild(s1);
-    const l2 = document.createElement('div');
-    l2.append('Overmaken naar ');
-    const s2 = document.createElement('strong'); s2.textContent = PAYMENT_IBAN; l2.appendChild(s2);
-    l2.append(' t.n.v. ' + PAYMENT_TNV);
-    const l3 = document.createElement('div');
-    l3.append('Vermeld bij de betaling: ');
-    const s3 = document.createElement('strong'); s3.textContent = 'Documentdienst ' + req.id.slice(0, 6); l3.appendChild(s3);
-    box.appendChild(l1); box.appendChild(l2); box.appendChild(l3);
-
-    const url = safeTikkieUrl(svcCfg.tikkieLink);
-    const today = new Date().toISOString().slice(0, 10);
-    const tikkieOk = url && svcCfg.tikkieExpiresAt && svcCfg.tikkieExpiresAt >= today;
-    const l4 = document.createElement('div');
-    l4.style.marginTop = '8px';
-    if (tikkieOk) {
-      const a = document.createElement('a');
-      a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.className = 'btn btn-ghost';
-      a.textContent = 'Betaal via Tikkie';
-      l4.appendChild(a);
-    } else {
-      l4.style.cssText = 'margin-top:8px; font-size:12.5px; color:#5A5040;';
-      l4.textContent = 'Een Tikkie-link is op dit moment niet beschikbaar; betalen kan via overmaken.';
-    }
-    box.appendChild(l4);
-    const note = document.createElement('div');
-    note.style.cssText = 'margin-top:8px; font-size:12.5px; color:#5A5040;';
-    note.textContent = 'Na ontvangst van je betaling schakelen we het volledige document voor je vrij en krijg je een mail.';
-    box.appendChild(note);
-    return box;
-  }
-
-  function downloadBtn(label, req, kind, count, name, ghost, fetcher){
-    const b = document.createElement('button');
-    b.type = 'button';
-    if (ghost) b.className = 'btn-ghost';
-    b.textContent = label;
-    b.addEventListener('click', async function(){
-      b.disabled = true;
-      const old = b.textContent;
-      b.textContent = 'Bezig...';
-      try { await (fetcher ? fetcher() : downloadDocFile(req.id, kind, count, name)); }
-      catch (e) { alert('Downloaden mislukt: ' + (e && e.message ? e.message : e)); }
-      finally { b.disabled = false; b.textContent = old; }
-    });
-    return b;
-  }
-
-  // Bewaartermijn duidelijk tonen: tot wanneer kan de VvE de bestanden nog downloaden?
-  function retentionNote(req){
-    const box = document.createElement('div');
-    box.className = 'retention';
-    box.style.cssText = 'margin:10px 0; padding:10px 12px; border:1px solid #C98A2C66; border-radius:3px; background:#C98A2C14; font-size:13.5px; line-height:1.5;';
-    const exp = req.expiresAt && req.expiresAt.toMillis ? req.expiresAt.toMillis() : null;
-    const delivered = req.status === 'opgeleverd' || req.status === 'betaald';
-    if (req.status === 'geweigerd') { box.style.display = 'none'; return box; }
-    if (delivered && exp) {
-      const days = Math.max(0, Math.ceil((exp - Date.now()) / 86400000));
-      const strong = document.createElement('strong');
-      strong.textContent = 'Bewaartermijn: beschikbaar tot ' + fmtDate(req.expiresAt) + (days === 1 ? ' (nog 1 dag)' : ' (nog ' + days + ' dagen)');
-      if (days <= 7) { strong.style.color = '#a13d2c'; }
-      box.appendChild(strong);
-      const t = document.createElement('div');
-      t.textContent = 'Daarna worden je bestanden uit privacyoverwegingen verwijderd. Download ze op tijd.';
-      box.appendChild(t);
-    } else {
-      box.textContent = 'Bewaartermijn: na oplevering kun je je bestanden ' + svcCfg.retentionDays + ' dagen downloaden. Daarna worden ze uit privacyoverwegingen verwijderd.';
-    }
-    return box;
-  }
-
-  function renderReq(req){
-    const card = document.createElement('div');
-    card.className = 'card';
-
-    const head = document.createElement('div');
-    head.className = 'req-head';
-    const f = document.createElement('span'); f.className = 'req-file'; f.textContent = req.fileName || '(bestand)';
-    const badge = document.createElement('span');
-    badge.className = 'badge' + (req.status === 'betaald' ? ' good' : req.status === 'geweigerd' ? ' bad' : '');
-    badge.textContent = DOC_STATUS_LABELS[req.status] || req.status;
-    head.appendChild(f); head.appendChild(badge);
-    card.appendChild(head);
-
-    const meta = document.createElement('p');
-    meta.className = 'meta';
-    meta.textContent = 'Aangevraagd op ' + (fmtDate(req.createdAt) || '\u2026') +
-      (req.expiresAt ? ' \u00b7 beschikbaar tot ' + fmtDate(req.expiresAt) : '');
-    card.appendChild(meta);
-    card.appendChild(retentionNote(req));
-
-    const w = document.createElement('div');
-    w.className = 'wens';
-    w.textContent = req.wens || '';
-    card.appendChild(w);
-
-    if (req.status === 'geweigerd' && req.rejectReason) {
-      const r = document.createElement('p');
-      r.className = 'meta'; r.textContent = 'Toelichting: ' + req.rejectReason;
-      card.appendChild(r);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-    if ((req.status === 'opgeleverd' || req.status === 'betaald') && req.previewChunks) {
-      actions.appendChild(downloadBtn('Download voorbeeld (deels geblurd)', req, 'preview', req.previewChunks, req.previewName || 'voorbeeld.pdf', true));
-    }
-    if (req.status === 'betaald' && req.paid === true) {
-      const files = getResultFiles(req);
-      files.forEach(function(rf, idx){
-        const label = files.length === 1 ? 'Download volledig document' : 'Download ' + (idx + 1) + '/' + files.length + ': ' + rf.name;
-        actions.appendChild(downloadBtn(label, req, 'result', rf.chunks, rf.name, false,
-          function(){ return downloadResultFile(req.id, idx, rf.chunks, rf.name); }));
-      });
-    }
-    if (actions.childNodes.length) card.appendChild(actions);
-    if (req.status === 'opgeleverd') card.appendChild(paymentBlock(req));
-    return card;
-  }
-
-  async function loadRequests(){
-    const list = $('reqList');
-    list.textContent = '';
-    try {
-      const reqs = await listMyDocRequests();
-      // Lopende aanvragen staan bovenaan; zonder aanvragen verbergen we dit blok en blijft alleen het formulier over.
-      $('myReqsWrap').style.display = reqs.length ? 'block' : 'none';
-      reqs.forEach(function(r){ list.appendChild(renderReq(r)); });
-    } catch (e) {
-      $('myReqsWrap').style.display = 'block';
-      const c = document.createElement('div'); c.className = 'card';
-      const p = document.createElement('p'); p.className = 'msg error'; p.textContent = 'Aanvragen laden mislukt.';
-      c.appendChild(p); list.appendChild(c);
-      console.warn('[vereenvoudigen] laden mislukt');
-    }
-  }
-
   $('docWens').addEventListener('input', function(){ $('wensCount').textContent = this.value.length; });
 
   $('reqForm').addEventListener('submit', async function(e){
@@ -336,10 +191,9 @@
       btn.disabled = true; btn.textContent = 'Bezig met versturen...';
       await createDocRequest(file, $('docWens').value, $('aiConsent').checked);
       msg.className = 'msg ok';
-      msg.textContent = '\u2713 Aanvraag verstuurd \u2014 je krijgt een bevestiging per mail.';
+      msg.textContent = '\u2713 Aanvraag verstuurd \u2014 je krijgt een bevestiging per mail. Je wordt doorgestuurd naar je aanvragen...';
       $('reqForm').reset(); $('wensCount').textContent = '0';
-      await loadRequests();
-      $('myReqs').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(function(){ window.location.href = 'index.html#diensten'; }, 1800);
     } catch (err) {
       msg.className = 'msg error';
       msg.textContent = (err && err.message) ? err.message : 'Versturen mislukt. Probeer het later opnieuw.';
@@ -366,7 +220,13 @@
       svcCfg = await getDocServiceConfig();
       $('retentionLabel').textContent = svcCfg.retentionDays;
     } catch (e) { /* standaardwaarden */ }
-    await loadRequests();
+    // Oude links (bijvoorbeeld uit eerdere mails) sturen door naar het overzicht, tenzij je een nieuwe aanvraag wilt doen.
+    try {
+      if (!new URLSearchParams(window.location.search).has('nieuw')) {
+        const mine = await listMyDocRequests();
+        if (mine.length) window.location.replace('index.html#diensten');
+      }
+    } catch (e) { /* formulier blijft gewoon beschikbaar */ }
   });
 </script>
 </body>

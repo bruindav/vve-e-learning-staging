@@ -1,4 +1,4 @@
-<!-- fix 58 -->
+<!-- fix 59 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -79,6 +79,18 @@
     display:inline-block; font-family:'IBM Plex Mono',monospace; font-size:12.5px; font-weight:600; color:var(--ink-navy-deep);
     background:var(--amber); padding:9px 16px; border-radius:2px;
   }
+
+
+  /* ---- tabs: e-learning / extra diensten ---- */
+  .main-tabs{display:flex; gap:6px; flex-wrap:wrap; margin:0 0 26px; border-bottom:1px solid #ffffff22;}
+  .main-tab{background:none; border:0; border-bottom:3px solid transparent; padding:11px 16px; font:600 14px 'IBM Plex Sans',sans-serif; color:#a9b8bf; cursor:pointer; margin-bottom:-1px;}
+  .main-tab:hover{color:#fff;}
+  .main-tab[aria-selected="true"]{color:#fff; border-bottom-color:var(--amber);}
+  .main-tab .tab-count{display:inline-block; min-width:18px; padding:1px 6px; margin-left:7px; border-radius:9px; background:var(--amber); color:var(--ink-navy-deep); font-size:11.5px; line-height:16px; text-align:center;}
+  .main-tab .tab-count:empty{display:none;}
+  .main-panel[hidden]{display:none;}
+  .dienst-card .dienst-go{text-decoration:none;}
+  .mijn-aanvragen-titel{font-family:'Fraunces',serif; font-size:20px; color:#fff; margin:0 0 14px;}
 
   /* ---- clickable basis card ---- */
   .basis-card{
@@ -359,6 +371,12 @@
 </header>
 
 <main>
+  <div class="main-tabs" role="tablist" id="mainTabs">
+    <button type="button" class="main-tab" role="tab" data-tab="elearning">E-learning</button>
+    <button type="button" class="main-tab" role="tab" data-tab="diensten">Extra diensten<span class="tab-count" id="cntDiensten"></span></button>
+  </div>
+
+  <section class="main-panel" data-panel="elearning">
   <p class="intro">Elke module is opgebouwd uit korte, uitklapbare onderdelen met een controlevraag erbij, zodat je meteen weet of de stof is blijven hangen. Alles is in eigen tempo te doorlopen.</p>
 
   <div class="all-done-banner" id="allDoneBanner">
@@ -770,14 +788,21 @@
     <p>Begin altijd met de basismodule — die geeft elk bestuurslid hetzelfde fundament. Alle vijf verdiepingsmodules zijn direct te volgen, in de volgorde die voor jullie VvE het meest relevant is.</p>
   </div>
 
+  </section>
+
+  <section class="main-panel" data-panel="diensten" hidden>
   <div class="route-label">Extra dienst · los aan te vragen</div>
-  <a class="dienst-card" href="vereenvoudigen.html">
+  <div class="dienst-card">
     <h3>Statuten en reglement in simpele taal</h3>
     <p>Wij zetten de statuten, splitsingsakte of het huishoudelijk reglement van jullie VvE om in een <strong>simpele, leesbare versie in begrijpelijke taal</strong>. Upload het document en geef eventueel aanvullende wensen mee, zoals een korte samenvatting of extra aandacht voor een bepaald onderwerp. Je ontvangt eerst een deels geblurd voorbeeld; bevalt het, dan krijg je het volledige document. Het document wordt met behulp van AI verwerkt.</p>
     <div class="dienst-meta"><span>&euro;65 per document</span><span>Alleen voor ingelogde VvE&rsquo;s</span></div>
-    <div class="dienst-status" id="dienstStatus" style="display:none;"></div>
-    <span class="dienst-go" id="dienstGo">Aanvraag doen &rarr;</span>
-  </a>
+    <a class="dienst-go" id="dienstGo" href="vereenvoudigen.html?nieuw=1">Nieuwe aanvraag &rarr;</a>
+  </div>
+
+  <div id="mijnAanvragen" style="display:none;">
+    <h3 class="mijn-aanvragen-titel">Mijn aanvragen</h3>
+    <div id="docReqList"></div>
+  </div>
 
   <div class="route-label">In ontwikkeling · binnenkort beschikbaar</div>
   <div class="future-grid">
@@ -787,6 +812,7 @@
       <p>Stuur de polis van de opstalverzekering in, en ontvang een leesbare samenvatting van wat wel en niet gedekt is.</p>
     </div>
   </div>
+  </section>
 </main>
 
 <footer>DIGIDAVE · E-LEARNING VVE-BESTUUR<br>
@@ -794,8 +820,32 @@
 </footer>
 
 <script type="module">
-  import { watchAuth, getVveDocForCurrentUser, getGroupForCurrentUser, sendModuleRequestEmail, getTikkieConfig, isTikkieValid, logout, listMyDocRequests, DOC_STATUS_LABELS } from './assets/vve-auth.js?v58';
-  import { PAYMENT_IBAN, PAYMENT_TNV, PAYMENT_PRICE } from './assets/firebase-config.js?v58';
+  import { watchAuth, getVveDocForCurrentUser, getGroupForCurrentUser, sendModuleRequestEmail, getTikkieConfig, isTikkieValid, logout, listMyDocRequests, getDocServiceConfig } from './assets/vve-auth.js?v59';
+  import { renderDocRequestList, needsAttention } from './assets/doc-requests-ui.js?v59';
+  import { PAYMENT_IBAN, PAYMENT_TNV, PAYMENT_PRICE } from './assets/firebase-config.js?v59';
+
+
+  // Tabs E-learning / Extra diensten; de keuze staat in de URL (#diensten) zodat links uit mails er direct heen gaan.
+  (function(){
+    var btns = Array.prototype.slice.call(document.querySelectorAll('#mainTabs .main-tab'));
+    var panels = Array.prototype.slice.call(document.querySelectorAll('.main-panel'));
+    function show(name){
+      if (name !== 'diensten') name = 'elearning';
+      btns.forEach(function(b){ b.setAttribute('aria-selected', b.getAttribute('data-tab') === name ? 'true' : 'false'); });
+      panels.forEach(function(p){ p.hidden = p.getAttribute('data-panel') !== name; });
+    }
+    btns.forEach(function(b){
+      b.addEventListener('click', function(){
+        var n = b.getAttribute('data-tab');
+        show(n);
+        try { history.replaceState(null, '', n === 'diensten' ? '#diensten' : location.pathname + location.search); } catch (e) {}
+      });
+    });
+    window.addEventListener('hashchange', function(){ show(String(location.hash || '').replace('#', '')); });
+    show(String(location.hash || '').replace('#', ''));
+    // Link uit een mail of na het versturen: spring meteen naar de tabs, voorbij de introductie.
+    if (location.hash === '#diensten') setTimeout(function(){ document.getElementById('mainTabs').scrollIntoView(); }, 50);
+  })();
 
   function updateLoginStatus(user, vve){
     var link = document.getElementById('loginStatusLink');
@@ -964,18 +1014,18 @@
       if (vve && vve.status === 'approved' && vve.groupId) {
         var group = await getGroupForCurrentUser();
         applyAccess((group && group.moduleAccess) || {}, { email: vve.email, naam: vve.naam });
-        // Documentdienst: toon de stand van eerdere aanvragen op de kaart (de details staan op de aanvraagpagina)
+        // Extra diensten: per aanvraag een eigen blok in de tab "Extra diensten"
         try {
           var docReqs = await listMyDocRequests();
+          var docCfg = { retentionDays: 30, tikkieLink: '', tikkieExpiresAt: '' };
+          try { docCfg = await getDocServiceConfig(); } catch (e2) { /* standaardwaarden */ }
           if (docReqs.length) {
-            var last = docReqs[0];
-            var st = document.getElementById('dienstStatus');
-            st.textContent = (docReqs.length === 1 ? 'Je hebt 1 aanvraag' : 'Je hebt ' + docReqs.length + ' aanvragen') +
-              ' \u2014 laatste: ' + (DOC_STATUS_LABELS[last.status] || last.status);
-            st.style.display = 'block';
-            document.getElementById('dienstGo').textContent = 'Bekijk je aanvraag \u2192';
+            renderDocRequestList(document.getElementById('docReqList'), docReqs, docCfg);
+            document.getElementById('mijnAanvragen').style.display = 'block';
+            var attn = docReqs.filter(needsAttention).length;
+            document.getElementById('cntDiensten').textContent = attn > 0 ? String(attn) : '';
           }
-        } catch (e) { /* kaart blijft de standaardtekst tonen */ }
+        } catch (e) { /* de dienstkaart blijft zichtbaar zonder aanvragenlijst */ }
       } else {
         applyAccess({}, null);
       }

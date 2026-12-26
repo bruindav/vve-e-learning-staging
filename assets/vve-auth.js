@@ -1,4 +1,4 @@
-// fix 58
+// fix 59
 // Gedeelde Firebase Authentication + Firestore helpers.
 // Patroon: registratie met e-mail/wachtwoord -> pending-status -> admin keurt goed en
 // wijst modules toe -> bevestigingsmail bij registratie én bij goedkeuring (via EmailJS).
@@ -40,7 +40,7 @@ import {
   DOC_MAX_BYTES,
   PAYMENT_IBAN,
   PAYMENT_TNV,
-} from "./firebase-config.js?v58";
+} from "./firebase-config.js?v59";
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -680,7 +680,7 @@ export async function sweepExpiredDocRequests() {
 }
 
 function _docPageLink() {
-  return window.location.origin + window.location.pathname.replace(/[^/]*$/, "") + "vereenvoudigen.html";
+  return window.location.origin + window.location.pathname.replace(/[^/]*$/, "") + "index.html#diensten";
 }
 
 async function _sendDocMail(to, toName, subject, body, label) {
