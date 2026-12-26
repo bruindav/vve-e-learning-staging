@@ -1,4 +1,4 @@
-<!-- fix 57 -->
+<!-- fix 58 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -848,7 +848,7 @@
     if (req.status === 'geaccepteerd') return 'status \u201cgeaccepteerd\u201d, nog geen downloads';
     var parts = [];
     if (req.previewChunks) parts.push('voorbeeld (deels geblurd)');
-    if (req.status === 'betaald' && req.paid === true && req.resultChunks) parts.push('volledig resultaat');
+    if (req.status === 'betaald' && req.paid === true && getResultFiles(req).length) { var nf = getResultFiles(req).length; parts.push(nf > 1 ? 'volledig resultaat (' + nf + ' bestanden)' : 'volledig resultaat'); }
     if (req.status === 'opgeleverd') parts.push('betaalblok (Tikkie)');
     return parts.length ? 'download: ' + parts.join(', ') : 'niets om te downloaden (resultaat ontbreekt)';
   }
@@ -875,6 +875,8 @@
     inner.appendChild(line('Aangevraagd:', fmtTs(req.createdAt) + (req.expiresAt ? ' \u00b7 verloopt ' + fmtTs(req.expiresAt) : '')));
     inner.appendChild(line('Aanvullende wensen:', req.wens || ''));
     inner.appendChild(line('AI-verklaring:', req.aiConsent === true ? 'afgegeven' : 'ONTBREEKT'));
+    var rfs = getResultFiles(req);
+    if (rfs.length) inner.appendChild(line('Resultaatbestanden (' + rfs.length + '):', rfs.map(function(x){ return x.name; }).join(', ')));
     inner.appendChild(line('De VvE ziet:', vveView(req)));
 
     var actions = document.createElement('div');
