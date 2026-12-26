@@ -4,8 +4,8 @@
 import {
   downloadPreviewFile, downloadVersionFile, getPreviewFiles, getVersions, getSourceFiles,
   docTitle, docStatusLabel, kindPriceLabel, fmtPrice, safeTikkieUrl
-} from "./vve-auth.js?v61";
-import { DOC_SERVICE_PRICE, PAYMENT_IBAN, PAYMENT_TNV } from "./firebase-config.js?v61";
+} from "./vve-auth.js?v63";
+import { DOC_SERVICE_PRICE, PAYMENT_IBAN, PAYMENT_TNV } from "./firebase-config.js?v63";
 
 const CSS = `
 .dr-card{background:var(--paper,#ECE4D1); border-radius:4px; padding:20px 22px; margin:0 0 16px; border-left:4px solid var(--amber,#C98A2C);

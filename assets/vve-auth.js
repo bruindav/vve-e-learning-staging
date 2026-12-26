@@ -1,4 +1,4 @@
-// fix 61
+// fix 63
 // Gedeelde Firebase Authentication + Firestore helpers.
 // Patroon: registratie met e-mail/wachtwoord -> pending-status -> admin keurt goed en
 // wijst modules toe -> bevestigingsmail bij registratie én bij goedkeuring (via EmailJS).
@@ -42,7 +42,7 @@ import {
   DOC_MAX_TOTAL_BYTES,
   PAYMENT_IBAN,
   PAYMENT_TNV,
-} from "./firebase-config.js?v61";
+} from "./firebase-config.js?v63";
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -1053,6 +1053,28 @@ export async function sendAdminNewRegistrationNotice(email, naam) {
     });
   } catch (e) {
     console.error("[vve-auth] beheer-notificatie mislukt:", e);
+  }
+}
+
+/** Een vraag of wens van een goedgekeurde VvE naar de beheerder mailen (niets wordt opgeslagen). Gooit een fout als het mislukt. */
+export async function sendVraagEmail(email, naam, vveNaam, tekst) {
+  const t = String(tekst || "").trim();
+  if (t.length < 5) throw new Error("Beschrijf kort je vraag of wens.");
+  if (t.length > 1000) throw new Error("Je bericht is te lang (maximaal 1000 tekens).");
+  if (EMAILJS_SERVICE_ID === "VUL_IN") throw new Error("Versturen is nu niet beschikbaar.");
+  try {
+    await _loadEmailJs();
+    await window.emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, {
+      email: ADMIN_EMAIL,
+      to_name: "Dave",
+      email_subject: "Vraag of wens van een VvE \u2014 VvE e-learning",
+      email_body: "Een VvE stelt een vraag of heeft een wens:\n\n" +
+        "VvE: " + (vveNaam || naam || "(niet ingevuld)") + "\n" +
+        "E-mail: " + email + "\n\n" + t,
+    });
+  } catch (e) {
+    console.error("[vve-auth] vraagmail mislukt:", e);
+    throw new Error("Versturen is niet gelukt. Probeer het later opnieuw.");
   }
 }
 

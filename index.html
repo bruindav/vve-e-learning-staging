@@ -1,4 +1,4 @@
-<!-- fix 62 -->
+<!-- fix 63 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -822,6 +822,16 @@
       <p>Heb je een andere vraag of wens voor je VvE? Laat het ons weten, dan kijken we of en wat er kan.</p>
     </div>
   </div>
+
+  <form id="vraagForm" class="dienst-card" style="display:none; margin-top:16px;" novalidate>
+    <h3>Stel je vraag of wens</h3>
+    <p>Beschrijf kort waar je hulp bij zoekt. Je krijgt zo snel mogelijk antwoord per e-mail; we kijken of en wat er kan. Je bericht wordt alleen gemaild, niet in de site opgeslagen.</p>
+    <label for="vraagTekst" style="display:block; font-size:12.5px; font-weight:600; margin-bottom:6px;">Je vraag of wens</label>
+    <textarea id="vraagTekst" maxlength="1000" rows="4" style="width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid var(--rule-soft); border-radius:3px; font-size:14px; font-family:inherit; background:#fff;"></textarea>
+    <p style="font-size:12px; margin:4px 0 10px;"><span id="vraagCount">0</span> / 1000 tekens. Vermeld geen gevoelige persoonsgegevens.</p>
+    <button type="submit" id="vraagBtn" class="dienst-go">Verstuur</button>
+    <p id="vraagMsg" role="status" style="font-size:13px; margin:10px 0 0;"></p>
+  </form>
   </section>
 </main>
 
@@ -830,9 +840,9 @@
 </footer>
 
 <script type="module">
-  import { watchAuth, getVveDocForCurrentUser, getGroupForCurrentUser, sendModuleRequestEmail, getTikkieConfig, isTikkieValid, logout, listMyDocRequests, getDocServiceConfig } from './assets/vve-auth.js?v61';
-  import { renderDocRequestList, needsAttention } from './assets/doc-requests-ui.js?v61';
-  import { PAYMENT_IBAN, PAYMENT_TNV, PAYMENT_PRICE } from './assets/firebase-config.js?v61';
+  import { watchAuth, getVveDocForCurrentUser, getGroupForCurrentUser, sendModuleRequestEmail, sendVraagEmail, getTikkieConfig, isTikkieValid, logout, listMyDocRequests, getDocServiceConfig } from './assets/vve-auth.js?v63';
+  import { renderDocRequestList, needsAttention } from './assets/doc-requests-ui.js?v63';
+  import { PAYMENT_IBAN, PAYMENT_TNV, PAYMENT_PRICE } from './assets/firebase-config.js?v63';
 
 
   // Tabs E-learning / Extra diensten; de keuze staat in de URL (#diensten) zodat links uit mails er direct heen gaan.
@@ -1015,6 +1025,28 @@
   applyAccess({}, null);
   applyProgressBadges(null);
 
+  function setupVraagForm(user, vve, group){
+    var f = document.getElementById('vraagForm');
+    f.style.display = 'block';
+    var t = document.getElementById('vraagTekst'), m = document.getElementById('vraagMsg'), btn = document.getElementById('vraagBtn');
+    t.oninput = function(){ document.getElementById('vraagCount').textContent = t.value.length; };
+    f.onsubmit = async function(e){
+      e.preventDefault();
+      m.style.color = ''; m.textContent = '';
+      var last = 0; try { last = Number(localStorage.getItem('vraagLast') || 0); } catch (x) { /* geen opslag */ }
+      if (Date.now() - last < 60000) { m.style.color = '#b3261e'; m.textContent = 'Wacht even voordat je opnieuw verstuurt.'; return; }
+      btn.disabled = true;
+      try {
+        await sendVraagEmail(user.email, vve.naam, group && group.naam, t.value);
+        try { localStorage.setItem('vraagLast', String(Date.now())); } catch (x) { /* geen opslag */ }
+        t.value = ''; document.getElementById('vraagCount').textContent = '0';
+        m.style.color = '#2f6b4f'; m.textContent = '\u2713 Verstuurd. We reageren per e-mail.';
+      } catch (err) {
+        m.style.color = '#b3261e'; m.textContent = (err && err.message) ? err.message : 'Versturen mislukt.';
+      } finally { btn.disabled = false; }
+    };
+  }
+
   watchAuth(async function(user){
     if (!user) { applyAccess({}, null); updateLoginStatus(null, null); applyProgressBadges(null); return; }
     try {
@@ -1024,6 +1056,7 @@
       if (vve && vve.status === 'approved' && vve.groupId) {
         var group = await getGroupForCurrentUser();
         applyAccess((group && group.moduleAccess) || {}, { email: vve.email, naam: vve.naam });
+        setupVraagForm(user, vve, group);
         // Extra diensten: per aanvraag een eigen blok in de tab "Extra diensten"
         try {
           var docReqs = await listMyDocRequests();
