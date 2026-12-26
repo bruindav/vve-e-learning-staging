@@ -1,10 +1,10 @@
-<!-- fix 59 -->
+<!-- fix 60 -->
 <!DOCTYPE html>
 <html lang="nl">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Statuten en reglement in simpele taal — E-learning VvE-bestuur</title>
+<title>Documenten in simpele taal — E-learning VvE-bestuur</title>
 <link rel="icon" type="image/x-icon" href="favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
@@ -87,7 +87,7 @@
 
 <main>
   <div class="eyebrow">Extra dienst &middot; losse aanvraag</div>
-  <h1>Statuten en reglement in simpele taal</h1>
+  <h1>Documenten in simpele taal</h1>
   <p class="lead">
     De splitsingsakte, statuten en het huishoudelijk reglement van een VvE zijn vaak juridisch en lastig leesbaar.
     Wij zetten ze om in een <strong>simpele, leesbare versie in begrijpelijke taal</strong>: zonder juridisch jargon, zodat ook
@@ -100,23 +100,31 @@
   <div id="app">
     <div class="card">
       <ol class="steps">
-        <li>Upload hieronder je document en geef eventueel aanvullende wensen mee.</li>
+        <li>Kies wat je wilt laten vereenvoudigen, upload je document(en) en geef eventueel een toelichting mee.</li>
         <li>Wij beoordelen je aanvraag en laten je weten of we hem accepteren.</li>
-        <li>Je krijgt eerst een <strong>voorbeeld waarvan een deel bewust onleesbaar (geblurd) is</strong>, zodat je ziet hoe de simpele versie eruitziet.</li>
-        <li>Bevalt het? Betaal dan en download het volledige document via deze pagina.</li>
+        <li>Je krijgt eerst een <strong>voorbeeld waarvan een deel bewust onleesbaar (geblurd) is</strong>, zodat je ziet hoe de simpele versie eruitziet, samen met de <strong>definitieve prijs</strong>.</li>
+        <li>Bevalt het? Betaal dan en download de volledige documenten via je aanvragen.</li>
       </ol>
-      <div class="price">Prijs: <span id="priceLabel"></span> per document</div>
+      <div class="price">Indicatieve prijs: statuten en huishoudelijk reglement elk <span id="priceLabel"></span>. De definitieve prijs hangt af van de hoeveelheid werk en ontvang je bij het voorbeeld.</div>
     </div>
 
     <p class="hint" style="margin:0 0 4px;">Je eerdere aanvragen, downloads en betalingen vind je op het overzicht onder <a href="index.html#diensten">Extra diensten</a>.</p>
 
     <h2>Nieuwe aanvraag</h2>
     <form id="reqForm" class="card" novalidate>
-      <label for="docFile">Document (PDF of Word, maximaal 5 MB)</label>
-      <input type="file" id="docFile" accept=".pdf,.doc,.docx,application/pdf">
+      <label for="docSoort">Wat wil je laten vereenvoudigen?</label>
+      <select id="docSoort" style="width:100%; padding:10px 12px; border:1px solid var(--rule-soft); border-radius:3px; font-size:14px; background:#fff; margin-bottom:6px; font-family:inherit;"></select>
+      <p class="hint" id="soortPrice"></p>
+      <div id="soortAndersWrap" style="display:none;">
+        <label for="soortAnders">Omschrijf kort welk document het is</label>
+        <input type="text" id="soortAnders" maxlength="100" style="width:100%; padding:10px 12px; border:1px solid var(--rule-soft); border-radius:3px; font-size:14px; background:#fff; margin-bottom:12px; font-family:inherit;">
+      </div>
+
+      <label for="docFile">Document(en) (PDF of Word, tot 5 bestanden van maximaal 5 MB)</label>
+      <input type="file" id="docFile" accept=".pdf,.doc,.docx,application/pdf" multiple>
       <p class="hint">Bijvoorbeeld de statuten, de splitsingsakte of het huishoudelijk reglement. Verwijder waar mogelijk persoonsgegevens van individuele eigenaren (zoals namen en adressen) die voor de samenvatting niet nodig zijn.</p>
 
-      <label for="docWens">Aanvullende wensen (optioneel)</label>
+      <label for="docWens">Toelichting (optioneel)</label>
       <textarea id="docWens" maxlength="1000" placeholder="Bijvoorbeeld: maximaal 2 pagina&#39;s, met een overzicht van rechten en plichten van eigenaren, of extra aandacht voor verbouwingen en huisdieren."></textarea>
       <p class="hint"><span id="wensCount">0</span> / 1000 tekens</p>
 
@@ -144,15 +152,24 @@
 <script type="module">
   import {
     watchAuth, getVveDocForCurrentUser, createDocRequest, listMyDocRequests,
-    getDocServiceConfig, validateDocFile, logout
-  } from './assets/vve-auth.js?v59';
-  import { DOC_SERVICE_PRICE } from './assets/firebase-config.js?v59';
+    getDocServiceConfig, DOC_KINDS, kindPriceLabel, DOC_MAX_SOURCE_FILES, logout
+  } from './assets/vve-auth.js?v60';
 
   const $ = (id) => document.getElementById(id);
   const gate = $('gate'), app = $('app');
   let svcCfg = { retentionDays: 30, tikkieLink: '', tikkieExpiresAt: '' };
 
-  $('priceLabel').textContent = DOC_SERVICE_PRICE;
+  $('priceLabel').textContent = '\u20AC65';
+  // Keuzelijst met soorten: komt uit DOC_KINDS (assets/vve-auth.js); een nieuwe soort verschijnt hier vanzelf.
+  (function(){
+    const sel = $('docSoort');
+    const ph = document.createElement('option'); ph.value = ''; ph.textContent = 'Kies een soort\u2026'; sel.appendChild(ph);
+    DOC_KINDS.forEach(function(k){ const o = document.createElement('option'); o.value = k.key; o.textContent = k.label; sel.appendChild(o); });
+    sel.addEventListener('change', function(){
+      $('soortAndersWrap').style.display = sel.value === 'anders' ? 'block' : 'none';
+      $('soortPrice').textContent = sel.value ? 'Prijs: ' + kindPriceLabel(sel.value) + '. De definitieve prijs ontvang je bij het voorbeeld.' : '';
+    });
+  })();
   $('logoutLink').addEventListener('click', function(e){ e.preventDefault(); logout(); });
 
   function showGate(title, text, linkHref, linkText){
@@ -184,15 +201,15 @@
     const msg = $('formMsg');
     msg.className = 'msg'; msg.textContent = '';
     const btn = $('submitBtn');
-    const file = $('docFile').files[0];
+    const files = Array.prototype.slice.call($('docFile').files);
     try {
-      validateDocFile(file);
+      if (files.length > DOC_MAX_SOURCE_FILES) throw new Error('Maximaal ' + DOC_MAX_SOURCE_FILES + ' documenten per aanvraag.');
       if (!$('aiConsent').checked) throw new Error('Vink aan dat je akkoord gaat met de verwerking door AI.');
       btn.disabled = true; btn.textContent = 'Bezig met versturen...';
-      await createDocRequest(file, $('docWens').value, $('aiConsent').checked);
+      await createDocRequest(files, $('docWens').value, $('aiConsent').checked, $('docSoort').value, $('soortAnders').value);
       msg.className = 'msg ok';
       msg.textContent = '\u2713 Aanvraag verstuurd \u2014 je krijgt een bevestiging per mail. Je wordt doorgestuurd naar je aanvragen...';
-      $('reqForm').reset(); $('wensCount').textContent = '0';
+      $('reqForm').reset(); $('wensCount').textContent = '0'; $('soortAndersWrap').style.display = 'none'; $('soortPrice').textContent = '';
       setTimeout(function(){ window.location.href = 'index.html#diensten'; }, 1800);
     } catch (err) {
       msg.className = 'msg error';
